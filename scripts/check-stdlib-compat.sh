@@ -5,9 +5,10 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 mkdir -p "$root/build"
 consumer=$(mktemp -d "$root/build/stdlib-compat.XXXXXX")
 trap 'rm -rf -- "$consumer"' EXIT HUP INT TERM
-mkdir "$consumer/src"
+cd "$consumer"
+mkdir src
 
-cat > "$consumer/src/compat.gleam" <<'EOF'
+cat > src/compat.gleam <<'EOF'
 import tty
 
 pub fn main() {
@@ -19,7 +20,7 @@ pub fn main() {
 EOF
 
 for version in 0.40.0 0.41.0; do
-  cat > "$consumer/gleam.toml" <<EOF
+  cat > gleam.toml <<EOF
 name = "compat"
 version = "1.0.0"
 
@@ -28,11 +29,8 @@ gleam_stdlib = "== $version"
 tty = { path = "../.." }
 EOF
   # Resolve afresh for each pin, with no root-package development dependencies.
-  rm -f "$consumer/manifest.toml"
-  (
-    cd "$consumer"
-    printf '\nBuilding downstream consumer with gleam_stdlib %s\n' "$version"
-    gleam build --target erlang
-    gleam build --target javascript
-  )
+  rm -f manifest.toml
+  printf '\nBuilding downstream consumer with gleam_stdlib %s\n' "$version"
+  gleam build --target erlang
+  gleam build --target javascript
 done
