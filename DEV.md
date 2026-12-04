@@ -11,6 +11,11 @@ Install the repository's tools with `mise install`. Trellis uses the
 `github:tylerbutler/trellis` backend, pinned to 1.3.0 in `.mise.toml` and
 `.tool-versions`. CI installs the same published binary.
 
+Gleam stays pinned to 1.16.0 to preserve OTP 26 support. An attempted upgrade
+to 1.19.2 failed because its embedded compiler helper uses `maybe` expressions
+that OTP 26's escript parser rejects. Compiler upgrades are blocked until
+OTP 26 compatibility is resolved; intervening Gleam versions were not tested.
+
 CI uses Ubuntu 24.04 because its pinned BEAM setup action does not support
 Ubuntu 26.04. The reusable release workflow uses a newer BEAM action that
 supports Ubuntu 26.04.
