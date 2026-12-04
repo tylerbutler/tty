@@ -51,7 +51,7 @@ jobs:
         uses: ./.github/actions/setup
         with:
           otp-version: ${{ matrix.otp }}
-          gleam-version: "1.16.0"
+          gleam-version: "1.19.2"
 
       - name: Build (warnings as errors)
         run: gleam build --target erlang --warnings-as-errors
@@ -75,7 +75,7 @@ jobs:
         uses: ./.github/actions/setup
         with:
           otp-version: "27"
-          gleam-version: "1.16.0"
+          gleam-version: "1.19.2"
           node: "true"
           node-version: ${{ matrix.node }}
 

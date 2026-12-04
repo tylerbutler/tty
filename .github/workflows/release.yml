@@ -34,7 +34,7 @@ jobs:
       release_mode: hex
       base: main
       release_branch: release/pending
-      gleam_version: "1.16.0"
+      gleam_version: "1.19.2"
       erlang_version: "27.2.1"
       pre: ${{ inputs.pre || '' }}
       set: ${{ inputs.set || '' }}
