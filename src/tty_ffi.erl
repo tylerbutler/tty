@@ -44,16 +44,22 @@ tty_option_enabled(Dev, Key, Probe) ->
 get_env(Name) when is_binary(Name) ->
     case unicode:characters_to_list(Name) of
         EnvName when is_list(EnvName) ->
-            case os:getenv(EnvName) of
+            EnvValue = try os:getenv(EnvName)
+                       catch error:badarg -> false
+                       end,
+            case EnvValue of
                 false -> {error, nil};
                 Value -> env_value_to_result(Value)
             end;
         {error, _, _} ->
+            {error, nil};
+        {incomplete, _, _} ->
             {error, nil}
     end.
 
 env_value_to_result(Value) ->
     case unicode:characters_to_binary(Value) of
         EnvValue when is_binary(EnvValue) -> {ok, EnvValue};
-        {error, _, _} -> {error, nil}
+        {error, _, _} -> {error, nil};
+        {incomplete, _, _} -> {error, nil}
     end.

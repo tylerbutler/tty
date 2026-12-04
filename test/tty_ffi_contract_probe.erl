@@ -1,5 +1,7 @@
 -module(tty_ffi_contract_probe).
 -export([invalid_env_name_returns_error/0, invalid_env_value_returns_error/0]).
+-export([incomplete_env_name_returns_error/0, incomplete_env_value_returns_error/0,
+         forbidden_env_names_return_error/0]).
 -export([tty_options_and_fallback/0, tty_failures_return_false/0, isatty/1,
          pty_check/0]).
 
@@ -12,6 +14,16 @@ invalid_env_name_returns_error() ->
 %% the helper directly.
 invalid_env_value_returns_error() ->
     tty_ffi:env_value_to_result([16#D800]) =:= {error, nil}.
+
+incomplete_env_name_returns_error() ->
+    tty_ffi:get_env(<<195>>) =:= {error, nil}.
+
+incomplete_env_value_returns_error() ->
+    tty_ffi:env_value_to_result(<<195>>) =:= {error, nil}.
+
+forbidden_env_names_return_error() ->
+    lists:all(fun(Name) -> tty_ffi:get_env(Name) =:= {error, nil} end,
+              [<<"=">>, <<"TTY=INVALID">>, <<0>>, <<"TTY", 0, "INVALID">>]).
 
 tty_options_and_fallback() ->
     with_io([{stdin, false}, {stdout, true}, {stderr, invalid}], fun(Dev) ->

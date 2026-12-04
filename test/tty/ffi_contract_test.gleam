@@ -7,6 +7,18 @@ fn invalid_env_name_returns_error() -> Bool
 fn invalid_env_value_returns_error() -> Bool
 
 @target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "incomplete_env_name_returns_error")
+fn incomplete_env_name_returns_error() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "incomplete_env_value_returns_error")
+fn incomplete_env_value_returns_error() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "forbidden_env_names_return_error")
+fn forbidden_env_names_return_error() -> Bool
+
+@target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "tty_options_and_fallback")
 fn tty_options_and_fallback() -> Bool
 
@@ -32,6 +44,21 @@ pub fn invalid_env_name_returns_error_test() {
 @target(erlang)
 pub fn invalid_env_value_returns_error_test() {
   assert invalid_env_value_returns_error()
+}
+
+@target(erlang)
+pub fn incomplete_env_name_returns_error_test() {
+  assert incomplete_env_name_returns_error()
+}
+
+@target(erlang)
+pub fn incomplete_env_value_returns_error_test() {
+  assert incomplete_env_value_returns_error()
+}
+
+@target(erlang)
+pub fn forbidden_env_names_return_error_test() {
+  assert forbidden_env_names_return_error()
 }
 
 @target(javascript)
