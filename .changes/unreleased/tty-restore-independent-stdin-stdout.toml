@@ -1,0 +1,3 @@
+package = "tty"
+kind = "Fixed"
+body = "Restore independent stdin, stdout, and stderr TTY detection on Erlang/OTP 26 with a capability-checked fallback."

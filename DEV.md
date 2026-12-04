@@ -53,6 +53,11 @@ gleam test --target erlang -- --test tty/resolve_color_level_test.no_color_disab
 gleam test --target javascript -- --seed 123
 ```
 
+On Unix with Python 3, `just test-pty` checks actual terminal attachment and
+independent file/pipe redirection for all three streams, including the OTP 26
+fallback. Each child VM has a readiness handshake, a 15-second deadline, and
+cleanup on failure. CI runs this check on OTP 26, 27, and 28.
+
 ## Release workflow
 
 ### Changelog entries and version planning

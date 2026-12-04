@@ -132,8 +132,9 @@ fn background_from_rank(rank: Int) -> Result(Background, Nil) {
 
 /// Returns `True` if the given stream is connected to a terminal.
 ///
-/// On the Erlang target this uses `io:getopts/1` (requires OTP 26+). If
-/// terminal options cannot be read, this returns `False`.
+/// On the Erlang target (OTP 26+), this uses per-stream `io:getopts/1`
+/// options, with a capability-checked runtime probe for missing options.
+/// If the stream's terminal status cannot be determined, this returns `False`.
 /// On the JavaScript target this uses `process.stdin.isTTY`,
 /// `process.stdout.isTTY`, or `process.stderr.isTTY`, so it requires a
 /// Node-style runtime with those streams.
