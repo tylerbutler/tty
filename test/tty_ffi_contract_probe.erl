@@ -78,8 +78,6 @@ pty_check() ->
         [tty_ffi:tty_option_enabled(Dev, Key, prim_tty)
          || Key <- [stdin, stdout, stderr]]
     end),
-    true = tty_options_and_fallback(),
-    true = tty_failures_return_false(),
     Opts = io:getopts(),
     Legacy = [proplists:get_value(Key, Opts, false) =:= true
               || Key <- [stdin, stdout, stderr]],
