@@ -1,8 +1,8 @@
-pub const unknown = 0
+pub const unknown_rank = 0
 
-pub const dark = 1
+pub const dark_rank = 1
 
-pub const light = 2
+pub const light_rank = 2
 
 pub fn decode(
   rank: Int,
@@ -11,9 +11,9 @@ pub fn decode(
   light light_value: a,
 ) -> Result(a, Nil) {
   case rank {
-    value if value == unknown -> Ok(unknown_value)
-    value if value == dark -> Ok(dark_value)
-    value if value == light -> Ok(light_value)
+    value if value == unknown_rank -> Ok(unknown_value)
+    value if value == dark_rank -> Ok(dark_value)
+    value if value == light_rank -> Ok(light_value)
     _ -> Error(Nil)
   }
 }

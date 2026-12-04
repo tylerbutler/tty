@@ -12,7 +12,7 @@ import tty/background_rank as rank
 /// - `2` => Light
 pub fn resolve_background(env env: fn(String) -> Result(String, Nil)) -> Int {
   case env("COLORFGBG") {
-    Ok("") | Error(Nil) -> rank.unknown
+    Ok("") | Error(Nil) -> rank.unknown_rank
     Ok(value) -> resolve_colorfgbg(value)
   }
 }
@@ -21,22 +21,22 @@ pub fn resolve_background(env env: fn(String) -> Result(String, Nil)) -> Int {
 fn resolve_colorfgbg(value: String) -> Int {
   case string.split(value, ";") {
     [fg, bg] | [fg, _, bg] if fg != "" -> classify_background(string.trim(bg))
-    _ -> rank.unknown
+    _ -> rank.unknown_rank
   }
 }
 
 fn classify_background(bg: String) -> Int {
   use <- bool.guard(
     when: bg == "" || !is_unsigned_decimal(bit_array.from_string(bg)),
-    return: rank.unknown,
+    return: rank.unknown_rank,
   )
 
   case int.parse(bg) {
-    Ok(bg) if bg >= 0 && bg <= 6 -> rank.dark
-    Ok(8) -> rank.dark
-    Ok(7) -> rank.light
-    Ok(bg) if bg >= 9 && bg <= 15 -> rank.light
-    Ok(_) | Error(Nil) -> rank.unknown
+    Ok(bg) if bg >= 0 && bg <= 6 -> rank.dark_rank
+    Ok(8) -> rank.dark_rank
+    Ok(7) -> rank.light_rank
+    Ok(bg) if bg >= 9 && bg <= 15 -> rank.light_rank
+    Ok(_) | Error(Nil) -> rank.unknown_rank
   }
 }
 

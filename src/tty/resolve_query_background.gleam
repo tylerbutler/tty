@@ -19,11 +19,11 @@ pub fn resolve_query_background(
   is_tty is_tty: Bool,
   query query: fn() -> Result(String, Nil),
 ) -> Int {
-  use <- bool.guard(when: !is_tty, return: rank.unknown)
+  use <- bool.guard(when: !is_tty, return: rank.unknown_rank)
 
   case query() {
     Ok(response) -> parse_response(response)
-    Error(Nil) -> rank.unknown
+    Error(Nil) -> rank.unknown_rank
   }
 }
 
@@ -31,7 +31,7 @@ fn parse_response(response: String) -> Int {
   case response_length(response) {
     18 | 19 -> parse_channels(response: response, width: 2, scale: 257)
     24 | 25 -> parse_channels(response: response, width: 4, scale: 1)
-    _ -> rank.unknown
+    _ -> rank.unknown_rank
   }
 }
 
@@ -59,9 +59,9 @@ fn parse_channels(
             green: green * scale,
             blue: blue * scale,
           )
-        _, _, _ -> rank.unknown
+        _, _, _ -> rank.unknown_rank
       }
-    _ -> rank.unknown
+    _ -> rank.unknown_rank
   }
 }
 
@@ -89,7 +89,7 @@ fn classify_luminance(red red: Int, green green: Int, blue blue: Int) -> Int {
   let light_threshold = 32_768 * 1000
 
   case weighted_luminance >= light_threshold {
-    True -> rank.light
-    False -> rank.dark
+    True -> rank.light_rank
+    False -> rank.dark_rank
   }
 }
