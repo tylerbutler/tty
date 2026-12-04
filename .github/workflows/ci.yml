@@ -59,6 +59,10 @@ jobs:
       - name: Run tests
         run: gleam test --target erlang
 
+      - name: Check real PTY stream detection
+        timeout-minutes: 3
+        run: timeout 120s python3 scripts/test-erlang-tty.py
+
   # JavaScript target: sweep Node across the supported range (claim: Node >= 20).
   # A fixed OTP only hosts the Gleam compiler; it does not affect JS output.
   test-javascript:

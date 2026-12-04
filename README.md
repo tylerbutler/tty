@@ -142,6 +142,10 @@ Supported runtimes:
 - **Erlang target:** OTP ≥ 26
 - **JavaScript target:** Node ≥ 20 (or compatible runtime with `process.*`)
 
+On Erlang, OTP 27+ supplies per-stream TTY options. OTP 26 uses a
+capability-checked `prim_tty:isatty/1` fallback for missing options, probing
+each stream independently. Failed or unavailable probes return `False`.
+
 In JavaScript runtimes without `process`/`process.env` (for example, browser
 or Worker contexts), this library degrades safely:
 

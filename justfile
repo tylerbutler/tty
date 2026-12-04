@@ -37,6 +37,10 @@ test:
     gleam test --target erlang
     gleam test --target javascript
 
+# Real PTY and independent file/pipe redirection contracts (Unix + Python 3)
+test-pty:
+    python3 scripts/test-erlang-tty.py
+
 # === CODE QUALITY ===
 
 # Format code
