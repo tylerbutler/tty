@@ -21,13 +21,85 @@ fn resolve(
   is_tty is_tty: Bool,
   env env: fn(String) -> Result(String, Nil),
 ) -> tty.ColorLevel {
-  case resolve_color_level.resolve_color_level(is_tty: is_tty, env: env) {
+  let rank =
+    resolve_color_level.resolve_color_level(is_tty: fn() { is_tty }, env: env)
+  case rank {
     0 -> NoColor
     1 -> Basic
     2 -> Ansi256
     3 -> TrueColor
     _ -> panic as "resolver returned a rank outside the documented 0..3 range"
   }
+}
+
+pub fn no_color_skips_tty_probe_test() {
+  list.each(["1", "0", "false", " "], fn(value) {
+    assert resolve_color_level.resolve_color_level(
+        is_tty: fn() { panic as "NO_COLOR must not probe TTY status" },
+        env: env([#("NO_COLOR", value), #("FORCE_COLOR", "3")]),
+      )
+      == 0
+  })
+}
+
+pub fn force_color_skips_tty_probe_test() {
+  list.each(
+    [
+      #("0", 0),
+      #("false", 0),
+      #("FALSE", 0),
+      #("", 1),
+      #("1", 1),
+      #("true", 1),
+      #("True", 1),
+      #("unknown", 1),
+      #("2", 2),
+      #("3", 3),
+    ],
+    fn(forced) {
+      let #(value, expected) = forced
+      list.each([[], [#("NO_COLOR", "")]], fn(pairs) {
+        assert resolve_color_level.resolve_color_level(
+            is_tty: fn() { panic as "FORCE_COLOR must not probe TTY status" },
+            env: env([#("FORCE_COLOR", value), ..pairs]),
+          )
+          == expected
+      })
+    },
+  )
+}
+
+pub fn normal_resolution_probes_tty_exactly_once_test() {
+  list.each(
+    [
+      #(False, [#("COLORTERM", "truecolor")], 0),
+      #(True, [#("TERM", "dumb")], 0),
+      #(True, [#("COLORTERM", "truecolor")], 3),
+      #(True, [#("COLORTERM", "24bit")], 3),
+      #(True, [#("TERM", "xterm-256color")], 2),
+      #(True, [#("CI", "true")], 1),
+      #(True, [], 0),
+      #(False, [], 0),
+      #(True, [#("NO_COLOR", ""), #("CI", "true")], 1),
+      #(False, [#("NO_COLOR", ""), #("CI", "true")], 0),
+    ],
+    fn(scenario) {
+      let #(is_tty, pairs, expected) = scenario
+      env_probe.reset()
+
+      assert resolve_color_level.resolve_color_level(
+          is_tty: fn() {
+            assert !env_probe.seen("is_tty")
+            env_probe.record("is_tty")
+            is_tty
+          },
+          env: env(pairs),
+        )
+        == expected
+
+      assert env_probe.seen("is_tty")
+    },
+  )
 }
 
 pub fn no_color_disables_everything_test() {

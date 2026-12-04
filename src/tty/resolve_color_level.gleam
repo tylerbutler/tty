@@ -8,7 +8,7 @@ import gleam/string
 /// - `2` => Ansi256
 /// - `3` => TrueColor
 pub fn resolve_color_level(
-  is_tty is_tty: Bool,
+  is_tty is_tty: fn() -> Bool,
   env env: fn(String) -> Result(String, Nil),
 ) -> Int {
   case env("NO_COLOR") {
@@ -18,13 +18,13 @@ pub fn resolve_color_level(
 }
 
 fn resolve_forced_or_tty(
-  is_tty: Bool,
+  is_tty: fn() -> Bool,
   env: fn(String) -> Result(String, Nil),
 ) -> Int {
   case env("FORCE_COLOR") {
     Ok(value) -> force_color_level(value)
     Error(Nil) ->
-      case is_tty {
+      case is_tty() {
         True -> resolve_tty_color(env)
         False -> 0
       }
