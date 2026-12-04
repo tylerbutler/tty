@@ -1,3 +1,5 @@
+import gleam/list
+import gleam/string
 import tty.{Dark, Light, Unknown}
 import tty/resolve_query_background
 
@@ -139,4 +141,35 @@ pub fn wrong_prefix_case_is_unknown_test() {
 
 pub fn c1_st_terminator_is_unknown_test() {
   assert resolve_response("\u{1b}]11;rgb:ff/ff/ff\u{9c}") == Unknown
+}
+
+pub fn combining_marks_after_prefix_are_unknown_test() {
+  list.each([bel, st], fn(terminator) {
+    assert resolve_response(response("\u{0301}ff/ff/ff", terminator)) == Unknown
+    assert resolve_response(response("\u{0301}Xff/ff/ff", terminator))
+      == Unknown
+  })
+}
+
+pub fn non_ascii_channels_are_unknown_test() {
+  assert resolve_response(response("f\u{0301}/ff/ff", bel)) == Unknown
+  assert resolve_response(response("ff/ｆｆ/ff", st)) == Unknown
+  assert resolve_response(response("ff/ff/😀", bel)) == Unknown
+}
+
+pub fn signed_hex_channels_are_unknown_test() {
+  assert resolve_response(response("+f/ff/ff", bel)) == Unknown
+  assert resolve_response(response("ffff/-fff/ffff", st)) == Unknown
+}
+
+pub fn repeated_or_mixed_terminators_are_unknown_test() {
+  assert resolve_response(response("ff/ff/ff", bel <> bel)) == Unknown
+  assert resolve_response(response("ffff/ffff/ffff", st <> bel)) == Unknown
+}
+
+pub fn oversized_responses_are_unknown_test() {
+  let oversized = string.repeat("f", 100_000)
+  assert resolve_response(response(oversized, bel)) == Unknown
+  assert resolve_response(response("ff/ff/ff", bel) <> oversized) == Unknown
+  assert resolve_response(string.repeat("\u{0301}", 100_000)) == Unknown
 }

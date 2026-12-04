@@ -1,13 +1,12 @@
+import gleam/bit_array
 import gleam/bool
-import gleam/int
-import gleam/list
-import gleam/string
+import gleam/result
 
-const response_prefix = "\u{1b}]11;rgb:"
-
-const bel = "\u{7}"
-
-const st = "\u{1b}\\"
+// JS string.byte_size encodes the entire input. Code-unit length is O(1) and
+// bounds the UTF-8 conversion below; valid responses are ASCII on both targets.
+@external(erlang, "erlang", "byte_size")
+@external(javascript, "../tty_ffi.mjs", "responseLength")
+fn response_length(response: String) -> Int
 
 /// Internal OSC 11 background-query resolution logic.
 ///
@@ -28,109 +27,86 @@ pub fn resolve_query_background(
 }
 
 fn parse_response(response: String) -> Int {
-  use body <- result_rank(response_body(response))
+  let length = response_length(response)
+  use <- bool.guard(when: length < 18 || length > 25, return: 0)
 
-  case string.split(body, on: "/") {
-    [red, green, blue] -> classify_channels(red: red, green: green, blue: blue)
+  case bit_array.from_string(response) {
+    <<
+      "\u{1b}]11;rgb:":utf8,
+      red:bytes-size(2),
+      "/":utf8,
+      green:bytes-size(2),
+      "/":utf8,
+      blue:bytes-size(2),
+      terminator:bits,
+    >> ->
+      classify_channels(
+        red: red,
+        green: green,
+        blue: blue,
+        terminator: terminator,
+        scale: 257,
+      )
+    <<
+      "\u{1b}]11;rgb:":utf8,
+      red:bytes-size(4),
+      "/":utf8,
+      green:bytes-size(4),
+      "/":utf8,
+      blue:bytes-size(4),
+      terminator:bits,
+    >> ->
+      classify_channels(
+        red: red,
+        green: green,
+        blue: blue,
+        terminator: terminator,
+        scale: 1,
+      )
     _ -> 0
   }
 }
 
-fn response_body(response: String) -> Result(String, Nil) {
-  use <- bool.guard(
-    when: !string.starts_with(response, response_prefix),
-    return: Error(Nil),
-  )
-
-  let body_and_terminator =
-    string.drop_start(response, string.length(response_prefix))
-
-  case string.ends_with(body_and_terminator, bel) {
-    True -> Ok(string.drop_end(body_and_terminator, 1))
-    False ->
-      case string.ends_with(body_and_terminator, st) {
-        True -> Ok(string.drop_end(body_and_terminator, 2))
-        False -> Error(Nil)
-      }
-  }
-}
-
-fn result_rank(result: Result(String, Nil), next: fn(String) -> Int) -> Int {
-  case result {
-    Ok(value) -> next(value)
-    Error(Nil) -> 0
-  }
-}
-
 fn classify_channels(
-  red red: String,
-  green green: String,
-  blue blue: String,
+  red red: BitArray,
+  green green: BitArray,
+  blue blue: BitArray,
+  terminator terminator: BitArray,
+  scale scale: Int,
 ) -> Int {
-  let width = string.length(red)
-  let valid_width = width == 2 || width == 4
-  let uniform_width =
-    string.length(green) == width && string.length(blue) == width
+  case terminator {
+    <<7>> | <<27, 92>> ->
+      result.unwrap(
+        {
+          use red <- result.try(parse_hex(red, 0))
+          use green <- result.try(parse_hex(green, 0))
+          use blue <- result.try(parse_hex(blue, 0))
+          Ok(classify_luminance(
+            red: red * scale,
+            green: green * scale,
+            blue: blue * scale,
+          ))
+        },
+        0,
+      )
+    _ -> 0
+  }
+}
 
-  case
-    valid_width && uniform_width && is_hex(red) && is_hex(green) && is_hex(blue)
-  {
-    False -> 0
-    True ->
-      case
-        int.base_parse(red, 16),
-        int.base_parse(green, 16),
-        int.base_parse(blue, 16)
-      {
-        Ok(red), Ok(green), Ok(blue) ->
-          classify_luminance(
-            red: normalize_channel(red, width),
-            green: normalize_channel(green, width),
-            blue: normalize_channel(blue, width),
-          )
-        _, _, _ -> 0
+fn parse_hex(channel: BitArray, value: Int) -> Result(Int, Nil) {
+  case channel {
+    <<>> -> Ok(value)
+    <<digit, rest:bits>> -> {
+      let digit = case digit {
+        digit if digit >= 48 && digit <= 57 -> Ok(digit - 48)
+        digit if digit >= 65 && digit <= 70 -> Ok(digit - 55)
+        digit if digit >= 97 && digit <= 102 -> Ok(digit - 87)
+        _ -> Error(Nil)
       }
-  }
-}
-
-fn is_hex(channel: String) -> Bool {
-  channel
-  |> string.to_graphemes
-  |> list.all(is_hex_digit)
-}
-
-fn is_hex_digit(digit: String) -> Bool {
-  case digit {
-    "0"
-    | "1"
-    | "2"
-    | "3"
-    | "4"
-    | "5"
-    | "6"
-    | "7"
-    | "8"
-    | "9"
-    | "a"
-    | "b"
-    | "c"
-    | "d"
-    | "e"
-    | "f"
-    | "A"
-    | "B"
-    | "C"
-    | "D"
-    | "E"
-    | "F" -> True
-    _ -> False
-  }
-}
-
-fn normalize_channel(channel: Int, width: Int) -> Int {
-  case width {
-    2 -> channel * 257
-    _ -> channel
+      use digit <- result.try(digit)
+      parse_hex(rest, value * 16 + digit)
+    }
+    _ -> Error(Nil)
   }
 }
 

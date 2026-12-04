@@ -32,6 +32,11 @@ supports Ubuntu 26.04.
 Run `gleam deps outdated` to check for updates and `gleam deps update` to
 update the lockfile. Then run `just ci`.
 
+Run `sh scripts/check-stdlib-compat.sh` to build an isolated downstream
+consumer on both targets with `gleam_stdlib` pinned to 0.40.0 and 0.41.0.
+The temporary consumer uses `tty` as a path dependency, so this repository's
+development dependencies cannot raise the tested stdlib version.
+
 ## Tests
 
 Unitest discovers public zero-argument functions whose names end in `_test`.
