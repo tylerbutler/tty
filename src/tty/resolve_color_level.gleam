@@ -23,7 +23,7 @@ fn resolve_forced_or_tty(
 ) -> Int {
   case env("FORCE_COLOR") {
     Ok(value) -> force_color_level(value)
-    Error(_) ->
+    Error(Nil) ->
       case is_tty {
         True -> resolve_tty_color(env)
         False -> 0
@@ -53,7 +53,7 @@ fn resolve_tty_color(env: fn(String) -> Result(String, Nil)) -> Int {
             "24bit" -> 3
             _ -> resolve_by_term_or_ci(term, env)
           }
-        Error(_) -> resolve_by_term_or_ci(term, env)
+        Error(Nil) -> resolve_by_term_or_ci(term, env)
       }
   }
 }
@@ -68,13 +68,13 @@ fn resolve_by_term_or_ci(
         True -> 2
         False -> resolve_ci(env)
       }
-    Error(_) -> resolve_ci(env)
+    Error(Nil) -> resolve_ci(env)
   }
 }
 
 fn resolve_ci(env: fn(String) -> Result(String, Nil)) -> Int {
   case env("CI") {
     Ok(_) -> 1
-    Error(_) -> 0
+    Error(Nil) -> 0
   }
 }

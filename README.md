@@ -70,7 +70,9 @@ Notes:
 background, or `Unknown` when it cannot tell. It reads the `COLORFGBG`
 environment variable (set by terminals such as rxvt and konsole) and inspects
 the background palette index. `COLORFGBG` is `fg;bg` or, in rxvt's extended
-form, `fg;xpm;bg` — the background is always the last `;`-separated field:
+form, `fg;xpm;bg`. Exactly two or three fields and a nonempty foreground are
+required. The last field must be an unsigned ASCII decimal index, after
+trimming surrounding background whitespace:
 
 - `0`–`6` or `8` → `Dark`
 - `7` or `9`–`15` → `Light`

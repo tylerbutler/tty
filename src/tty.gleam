@@ -6,6 +6,7 @@
 
 import gleam/int
 import gleam/order
+import tty/background_rank
 import tty/resolve_background as background_resolver
 import tty/resolve_color_level as resolver
 
@@ -122,12 +123,7 @@ fn color_level_from_rank(rank: Int) -> Result(ColorLevel, Nil) {
 /// `Background`, returning `Error(Nil)` for any out-of-range value. Used to
 /// convert the internal resolver's rank into a `Background`.
 fn background_from_rank(rank: Int) -> Result(Background, Nil) {
-  case rank {
-    0 -> Ok(Unknown)
-    1 -> Ok(Dark)
-    2 -> Ok(Light)
-    _ -> Error(Nil)
-  }
+  background_rank.decode(rank, unknown: Unknown, dark: Dark, light: Light)
 }
 
 /// Returns `True` if the given stream is connected to a terminal.

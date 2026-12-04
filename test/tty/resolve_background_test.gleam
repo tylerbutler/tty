@@ -1,5 +1,6 @@
 import gleam/list
 import tty.{Dark, Light, Unknown}
+import tty/background_rank
 import tty/resolve_background
 
 // Helper: build an env-lookup function from a list of pairs.
@@ -8,11 +9,17 @@ fn env(pairs: List(#(String, String))) -> fn(String) -> Result(String, Nil) {
 }
 
 fn resolve(env env: fn(String) -> Result(String, Nil)) -> tty.Background {
-  case resolve_background.resolve_background(env: env) {
-    0 -> Unknown
-    1 -> Dark
-    2 -> Light
-    _ -> panic as "resolver returned a rank outside the documented 0..2 range"
+  case
+    background_rank.decode(
+      resolve_background.resolve_background(env: env),
+      unknown: Unknown,
+      dark: Dark,
+      light: Light,
+    )
+  {
+    Ok(background) -> background
+    Error(Nil) ->
+      panic as "resolver returned a rank outside the documented 0..2 range"
   }
 }
 
@@ -86,4 +93,29 @@ pub fn out_of_range_negative_background_is_unknown_test() {
 
 pub fn non_numeric_background_is_unknown_test() {
   assert resolve(env: env([#("COLORFGBG", "0;x")])) == Unknown
+}
+
+pub fn malformed_field_counts_and_empty_foreground_are_unknown_test() {
+  list.each([";0", ";7", ";default;0", "0;1;2;15", "0;1;2;0", "0;"], fn(value) {
+    assert resolve(env: env([#("COLORFGBG", value)])) == Unknown
+  })
+}
+
+pub fn background_requires_unsigned_ascii_digits_test() {
+  list.each(
+    ["0;-0", "0;+7", "0; -0 ", "0; +7 ", "0;\u{ff17}", "0;1 5"],
+    fn(value) {
+      assert resolve(env: env([#("COLORFGBG", value)])) == Unknown
+    },
+  )
+}
+
+pub fn foreground_and_middle_fields_do_not_change_background_test() {
+  assert resolve(env: env([#("COLORFGBG", "default;0")])) == Dark
+  assert resolve(env: env([#("COLORFGBG", "15;;7")])) == Light
+}
+
+pub fn padded_unsigned_background_is_valid_test() {
+  assert resolve(env: env([#("COLORFGBG", "15; 00 ")])) == Dark
+  assert resolve(env: env([#("COLORFGBG", "0;default; 015 ")])) == Light
 }

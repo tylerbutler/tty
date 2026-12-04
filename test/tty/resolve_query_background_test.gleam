@@ -1,6 +1,7 @@
 import gleam/list
 import gleam/string
 import tty.{Dark, Light, Unknown}
+import tty/background_rank
 import tty/resolve_query_background
 
 const bel = "\u{7}"
@@ -20,15 +21,19 @@ fn resolve(
   query query: fn() -> Result(String, Nil),
 ) -> tty.Background {
   case
-    resolve_query_background.resolve_query_background(
-      is_tty: is_tty,
-      query: query,
+    background_rank.decode(
+      resolve_query_background.resolve_query_background(
+        is_tty: is_tty,
+        query: query,
+      ),
+      unknown: Unknown,
+      dark: Dark,
+      light: Light,
     )
   {
-    0 -> Unknown
-    1 -> Dark
-    2 -> Light
-    _ -> panic as "resolver returned a rank outside the documented 0..2 range"
+    Ok(background) -> background
+    Error(Nil) ->
+      panic as "resolver returned a rank outside the documented 0..2 range"
   }
 }
 
