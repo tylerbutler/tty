@@ -1,10 +1,14 @@
 // FFI for the JavaScript target.
 //
-// Each export guards against `process` being undefined (Deno without
+// Runtime probes guard against `process` being undefined (Deno without
 // node-compat, browsers, Workers) so failures degrade to "not a TTY" /
 // "env unset" rather than throwing a ReferenceError into Gleam code.
 
 import { Error as GleamError, Ok } from "./gleam.mjs";
+
+export function responseLength(response) {
+  return response.length;
+}
 
 function hasProcess() {
   return typeof process !== "undefined" && process !== null;
