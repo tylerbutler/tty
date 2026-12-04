@@ -40,6 +40,9 @@ jobs:
   test-erlang:
     runs-on: ubuntu-24.04
     name: Test Erlang (OTP ${{ matrix.otp }})
+    env:
+      # Gleam 1.19's compiler helper uses maybe expressions, opt-in on OTP 26.
+      ERL_FLAGS: ${{ matrix.otp == '26' && '-enable-feature maybe_expr' || '' }}
     strategy:
       fail-fast: false
       matrix:

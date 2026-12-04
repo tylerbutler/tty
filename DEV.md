@@ -11,6 +11,10 @@ Install the repository's tools with `mise install`. Trellis uses the
 `github:tylerbutler/trellis` backend, pinned to 1.3.0 in `.mise.toml` and
 `.tool-versions`. CI installs the same published binary.
 
+When building with Gleam 1.19.2 on OTP 26, set
+`ERL_FLAGS="-enable-feature maybe_expr"` for the compiler helper. OTP 27 and
+newer enable this syntax by default.
+
 CI uses Ubuntu 24.04 because its pinned BEAM setup action does not support
 Ubuntu 26.04. The reusable release workflow uses a newer BEAM action that
 supports Ubuntu 26.04.
