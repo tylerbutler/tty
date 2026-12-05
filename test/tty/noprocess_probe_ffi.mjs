@@ -1,5 +1,5 @@
 import { Error as GleamError, Ok } from "../gleam.mjs";
-import { getEnv, stdinIsTty, stdoutIsTty, stderrIsTty } from "../tty_ffi.mjs";
+import { getEnv, queryOsc11, stdinIsTty, stdoutIsTty, stderrIsTty } from "../tty_ffi.mjs";
 
 const streams = ["stdin", "stdout", "stderr"];
 const probes = [stdinIsTty, stdoutIsTty, stderrIsTty];
@@ -25,7 +25,8 @@ function withProcess(descriptor, check) {
 
 function isUnavailable() {
   return getEnv("PATH") instanceof GleamError &&
-    probes.every(probe => probe() === false);
+    probes.every(probe => probe() === false) &&
+    queryOsc11("stdout", 100) === undefined;
 }
 
 export function degradesWithoutProcess() {

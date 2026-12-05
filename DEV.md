@@ -89,6 +89,36 @@ mailboxes. Deliberately blocked operations use externally released gates and
 outer test limits; they do not reinterpret a whole-call timing tolerance as a
 response deadline.
 
+The internal JavaScript OSC transport also remains separate from the public
+Gleam API. It conditionally loads native facilities on Node 20.0 or newer;
+processless imports do not load Node modules. On Linux, macOS, and FreeBSD it
+requires an idle, unbuffered stdin, a foreground controlling terminal shared
+with the selected stream, native `ps`/`stty`, and a nonblocking descriptor.
+Unavailable capabilities (including other operating systems) return
+`undefined` before terminal mutation. No Node version floor is raised.
+
+One synchronous owner reads one byte at a time on a separate descriptor, so
+replies delivered after the write do not depend on the blocked Node event
+loop. The response deadline is at most 100 ms after the completed write;
+setup and confirmed cleanup can take longer. It closes its descriptor,
+restores the prior Node raw state and exact terminal snapshot, verifies
+restoration, and only then releases the lease. Failed cleanup throws an
+explicit error and retains exclusivity rather than returning an ordinary
+unsupported result. No asynchronous OSC reader or mutation helper survives
+the call.
+
+This opt-in transport requires exclusive idle input. Ordinary non-response
+bytes read at the start are returned to Node's input buffer; bytes following
+a response terminator remain unread. Interleaved typing and late terminal
+replies cannot be guaranteed lossless and must not be presented as such by a
+future public API.
+
+`python3 scripts/test-javascript-tty.py` checks independently delayed PTY
+replies, exact terminal and Node state before process exit, failure recovery,
+blocked cleanup acknowledgement, retained exclusivity after permanent cleanup
+failure, and genuinely processless module import. CI runs it on Node 20/22/24
+and the exact 20.0.0/20.15.0 boundaries, with outer process timeouts.
+
 ## Release workflow
 
 ### Changelog entries and version planning
