@@ -590,9 +590,7 @@ pty_check() ->
     Native = [tty_ffi:stdin_is_tty(), tty_ffi:stdout_is_tty(), tty_ffi:stderr_is_tty()],
     lists:foreach(fun({Stream, IsTty}) ->
         case IsTty of
-            false ->
-                {error, nil} = tty_ffi:query_background(Stream, 100),
-                unknown = tty:query_background(Stream);
+            false -> {error, nil} = tty_ffi:query_background(Stream, 100);
             true -> ok
         end
     end, lists:zip([stdin, stdout, stderr], Native)),

@@ -1,3 +1,4 @@
+import gleam/list
 import tty.{
   Ansi256, Basic, Dark, Light, NoColor, Stderr, Stdin, Stdout, TrueColor,
   Unknown,
@@ -40,10 +41,12 @@ pub fn detect_background_returns_a_background_test() {
 }
 
 pub fn non_tty_query_returns_unknown_test() {
-  case tty.is_tty(Stdin) {
-    False -> {
-      assert tty.query_background(Stdin) == Unknown
+  list.each([Stdin, Stdout, Stderr], fn(stream) {
+    case tty.is_tty(stream) {
+      False -> {
+        assert tty.query_background(stream) == Unknown
+      }
+      True -> Nil
     }
-    True -> Nil
-  }
+  })
 }
