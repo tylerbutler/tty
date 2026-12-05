@@ -291,3 +291,8 @@ export function queryOsc11(streamName, timeoutMs) {
   }
   return queryOsc11WithOps(runtime, streamName, timeoutMs, ops);
 }
+
+export function queryBackground(streamName, timeoutMs) {
+  const response = queryOsc11(streamName, timeoutMs);
+  return typeof response === "string" ? new Ok(response) : new GleamError(undefined);
+}

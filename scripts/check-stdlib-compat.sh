@@ -15,6 +15,7 @@ pub fn main() {
   let _ = tty.is_tty(tty.Stdout)
   let _ = tty.detect_color_level(tty.Stderr)
   let _ = tty.detect_background(tty.Stdout)
+  let _ = tty.query_background(tty.Stdout)
   Nil
 }
 EOF

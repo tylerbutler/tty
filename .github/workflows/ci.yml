@@ -32,6 +32,10 @@ jobs:
       - name: Type check
         run: just check
 
+      - name: Check minimum stdlib consumers on both targets
+        timeout-minutes: 3
+        run: sh scripts/check-stdlib-compat.sh
+
       - name: Build documentation
         run: just docs
 
