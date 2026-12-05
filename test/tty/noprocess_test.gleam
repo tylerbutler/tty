@@ -23,9 +23,8 @@ fn degrades_when_runtime_access_throws() -> Bool
 @external(javascript, "./noprocess_probe_ffi.mjs", "envLookupPreservesStringContract")
 fn env_lookup_preserves_string_contract() -> Bool
 
-// Verifies the documented JS fallback: in a runtime without `process`/
-// `process.env`, env lookups are treated as unset and `is_tty` returns False
-// instead of throwing. This is the main reason the JS FFI guards exist.
+// Probes absent `process` and empty process objects:
+// env lookups are treated as unset and `is_tty` returns False without throwing.
 @target(javascript)
 pub fn js_ffi_degrades_when_process_absent_test() {
   assert degrades_without_process()
