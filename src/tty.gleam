@@ -152,6 +152,9 @@ pub fn is_tty(stream: Stream) -> Bool {
 /// Detects color support for a stream, honoring `NO_COLOR`, `FORCE_COLOR`,
 /// `CI`, `TERM`, and `COLORTERM` environment variables.
 ///
+/// Stream TTY status is only probed when neither a non-empty `NO_COLOR` nor
+/// a set `FORCE_COLOR` determines the result.
+///
 /// On the JavaScript target this reads `process.env`, so it requires a
 /// Node-style runtime.
 ///
@@ -168,7 +171,8 @@ pub fn is_tty(stream: Stream) -> Bool {
 /// }
 /// ```
 pub fn detect_color_level(stream: Stream) -> ColorLevel {
-  let rank = resolver.resolve_color_level(is_tty: is_tty(stream), env: get_env)
+  let rank =
+    resolver.resolve_color_level(is_tty: fn() { is_tty(stream) }, env: get_env)
   // The resolver is statically guaranteed to return a rank in 0..3, so this
   // can only fail if that internal invariant is ever broken. Crashing loudly
   // is preferable to silently degrading color detection to NoColor.
