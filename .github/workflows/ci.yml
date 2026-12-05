@@ -69,11 +69,15 @@ jobs:
   # A fixed OTP only hosts the Gleam compiler; it does not affect JS output.
   test-javascript:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     name: Test JavaScript (Node ${{ matrix.node }})
+    env:
+      ERL_FLAGS: "+S 2:2 +SDcpu 1 +SDio 1"
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        node: ["20", "22", "24"]
+        node: ["20", "22", "24", "20.0.0", "20.15.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7
 
@@ -89,4 +93,9 @@ jobs:
         run: gleam build --target javascript --warnings-as-errors
 
       - name: Run tests
+        timeout-minutes: 3
         run: gleam test --target javascript
+
+      - name: Check real PTY OSC transport and processless import
+        timeout-minutes: 3
+        run: timeout 120s python3 scripts/test-javascript-tty.py

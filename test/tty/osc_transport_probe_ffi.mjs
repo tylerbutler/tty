@@ -1,296 +1,215 @@
-import { queryOsc11 } from "../tty_ffi.mjs";
+import assert from "node:assert/strict";
+import { queryOsc11WithOps } from "../tty_ffi.mjs";
 
 const RESPONSE = "\x1b]11;rgb:ffff/ffff/ffff";
 
-function withProcess(mock, probe) {
-  const saved = globalThis.process;
-  try {
-    globalThis.process = mock;
-    return probe();
-  } finally {
-    globalThis.process = saved;
-  }
-}
-
-function mockProcess({
-  initialRaw = false,
-  nodeVersion = "20.0.0",
-  onSetRawMode,
-  onSpawn,
-  response = `${RESPONSE}\x07`,
-} = {}) {
-  const rawModes = [];
-  const spawns = [];
+function fixture({ initialRaw = false, response = RESPONSE + "\x07", delay = 5 } = {}) {
+  const calls = [];
+  const lease = { owned: false, failed: false };
+  let time = 0;
+  let written;
+  let remaining = [];
+  let physicalRaw = initialRaw;
+  let open = false;
+  const unread = [];
   const stdin = {
     isTTY: true,
     isRaw: initialRaw,
     readableFlowing: null,
+    readableLength: 0,
+    listenerCount: () => 0,
+    unshift: bytes => unread.push(...bytes),
     setRawMode(mode) {
-      rawModes.push(mode);
-      stdin.isRaw = mode;
-      if (onSetRawMode) onSetRawMode(mode);
+      calls.push(`raw:${mode}`);
+      this.isRaw = mode;
+      physicalRaw = mode;
     },
   };
-  const stdout = { isTTY: true };
-
-  return {
-    process: {
-      versions: { node: nodeVersion },
-      execPath: "/mock/node",
-      getBuiltinModule(name) {
-        if (name !== "child_process") return undefined;
-        return {
-          spawnSync(executable, arguments_, options) {
-            spawns.push({ executable, arguments_, options });
-            if (onSpawn) return onSpawn();
-            return {
-              error: undefined,
-              output: [null, null, null, response],
-              signal: null,
-              status: 0,
-            };
-          },
-        };
-      },
-      stdin,
-      stdout,
-      stderr: { ...stdout },
+  const runtime = {
+    release: { name: "node" },
+    versions: { node: "20.0.0" },
+    platform: "linux",
+    stdin,
+    stdout: { isTTY: true },
+    stderr: { isTTY: true },
+  };
+  const ops = {
+    foreground() { calls.push("foreground"); return true; },
+    open() { calls.push("open"); open = true; return 10; },
+    matches() { calls.push("matches"); return true; },
+    snapshot() { calls.push("snapshot"); return String(physicalRaw); },
+    restore(mode) { calls.push("restore"); physicalRaw = mode === "true"; },
+    verify(mode) { calls.push("verify"); return String(physicalRaw) === mode; },
+    close() { calls.push("close"); open = false; },
+    write(_fd, text) {
+      calls.push("write");
+      assert.equal(text, "\x1b]11;?\x07");
+      written = time;
+      // No response is available before the query has been written.
+      remaining = Array.from(response, character => character.charCodeAt(0));
     },
-    rawModes,
-    spawns,
+    read() {
+      assert.notEqual(written, undefined);
+      assert.equal(open, true);
+      return time >= written + delay ? remaining.shift() : undefined;
+    },
+    now: () => time,
+    sleep: ms => { time += ms; },
+  };
+  return {
+    runtime, ops, calls, lease, stdin, unread,
+    query: (stream = "stdout", timeout = 100) =>
+      queryOsc11WithOps(runtime, stream, timeout, ops, lease),
+    safe() {
+      assert.equal(physicalRaw, initialRaw);
+      assert.equal(stdin.isRaw, initialRaw);
+      assert.equal(open, false);
+      assert.equal(lease.owned, false);
+    },
+    advance: ms => { time += ms; },
+    remaining: () => remaining,
   };
 }
 
 export function rejectsUnsupportedTransportsWithoutMutation() {
-  const missingRawMode = mockProcess();
-  delete missingRawMode.process.stdin.setRawMode;
-
-  const nonTtyOutput = mockProcess();
-  nonTtyOutput.process.stdout.isTTY = false;
-
-  const missingSpawn = mockProcess();
-  missingSpawn.process.getBuiltinModule = () => undefined;
-
-  const malformed = mockProcess();
-  Object.defineProperty(malformed.process.stdin, "isRaw", {
-    get() {
-      throw new Error("malformed raw state");
-    },
-  });
-
-  const probes = [
-    mockProcess({ nodeVersion: "19.9.0" }),
-    missingRawMode,
-    nonTtyOutput,
-    missingSpawn,
-    malformed,
+  const edits = [
+    f => { f.runtime.versions.node = "19.9.0"; },
+    f => { f.runtime.release.name = "other"; },
+    f => { f.runtime.platform = "win32"; },
+    f => { f.stdin.isTTY = 1; },
+    f => { f.runtime.stdout.isTTY = false; },
+    f => { delete f.stdin.setRawMode; },
+    f => { f.stdin.readableFlowing = true; },
+    f => { f.stdin.readableLength = 1; },
+    f => { f.stdin.listenerCount = () => 1; },
+    f => { Object.defineProperty(f.stdin, "isRaw", { get() { throw Error("denied"); } }); },
+    f => { Object.defineProperty(f.runtime, "stdin", { get() { throw Error("denied"); } }); },
   ];
-
-  const invalidArguments = mockProcess();
-  const invalidArgumentsRejected =
-    withProcess(invalidArguments.process, () => {
-      return (
-        queryOsc11("unknown", 100) === undefined &&
-        queryOsc11("stdout", 0) === undefined &&
-        queryOsc11("stdout", 101) === undefined
-      );
-    }) &&
-    invalidArguments.rawModes.length === 0 &&
-    invalidArguments.spawns.length === 0;
-
-  return (
-    withProcess({}, () => queryOsc11("stdout", 100) === undefined) &&
-    probes.every(
-      (probe) =>
-        withProcess(
-          probe.process,
-          () => queryOsc11("stdout", 100) === undefined,
-        ) &&
-        probe.rawModes.length === 0 &&
-        probe.spawns.length === 0,
-    ) &&
-    invalidArgumentsRejected
-  );
+  for (const edit of edits) {
+    const f = fixture();
+    edit(f);
+    assert.equal(f.query(), undefined);
+    assert.deepEqual(f.calls, []);
+  }
+  for (const [stream, timeout] of [["unknown", 100], ["stdout", 0], ["stdout", 101], ["stdout", 1.5]]) {
+    const f = fixture();
+    assert.equal(f.query(stream, timeout), undefined);
+    assert.deepEqual(f.calls, []);
+  }
+  for (const operation of ["foreground", "matches"]) {
+    const f = fixture();
+    f.ops[operation] = () => false;
+    assert.equal(f.query(), undefined);
+    assert(!f.calls.some(call => call.startsWith("raw:")));
+    f.safe();
+  }
+  return true;
 }
 
 export function readsTerminatedResponsesAndRestoresMode() {
-  const bel = mockProcess({
-    response: `${RESPONSE}\x07ignored`,
-  });
-  const belResult = withProcess(bel.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  const st = mockProcess({
-    initialRaw: true,
-    response: `${RESPONSE}\x1b\\ignored`,
-  });
-  const stResult = withProcess(st.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  return (
-    belResult === `${RESPONSE}\x07` &&
-    stResult === `${RESPONSE}\x1b\\` &&
-    bel.spawns[0].executable === "/mock/node" &&
-    bel.spawns[0].arguments_.slice(-2).join(",") === "stdout,100" &&
-    bel.spawns[0].options.stdio.join(",") === "inherit,inherit,inherit,pipe" &&
-    bel.rawModes.join(",") === "false" &&
-    st.rawModes.join(",") === "true" &&
-    bel.process.stdin.isRaw === false &&
-    st.process.stdin.isRaw === true
-  );
+  for (const initialRaw of [false, true]) {
+    for (const stream of ["stdin", "stdout", "stderr"]) {
+      for (const terminator of ["\x07", "\x1b\\"]) {
+        const f = fixture({ initialRaw, response: RESPONSE + terminator + "tail" });
+        assert.equal(f.query(stream), RESPONSE + terminator);
+        assert.equal(String.fromCharCode(...f.remaining()), "tail");
+        assert(f.calls.indexOf("snapshot") < f.calls.indexOf("write"));
+        assert(f.calls.indexOf("close") < f.calls.indexOf("restore"));
+        assert.equal(f.calls.at(-1), "verify");
+        f.safe();
+      }
+    }
+  }
+  const typed = fixture({ response: "x" });
+  assert.equal(typed.query(), undefined);
+  assert.deepEqual(typed.unread, [120]);
+  typed.safe();
+  const malformed = fixture({ response: "\x1b]11;bogus\x07" });
+  assert.equal(malformed.query(), "\x1b]11;bogus\x07");
+  malformed.safe();
+  return true;
 }
 
 export function restoresModeOnEveryFailure() {
-  const timeout = mockProcess({
-    onSpawn() {
-      return {
-        error: new Error("timed out"),
-        output: [null, null, null, null],
-        signal: "SIGTERM",
-        status: null,
-      };
-    },
-  });
-  const timeoutResult = withProcess(timeout.process, () =>
-    queryOsc11("stdout", 5),
-  );
+  for (const operation of ["open", "snapshot", "write", "read"]) {
+    const f = fixture();
+    f.ops[operation] = () => { throw Error(operation); };
+    assert.equal(f.query(), undefined);
+    f.safe();
+  }
+  const rawFailure = fixture();
+  const setRaw = rawFailure.stdin.setRawMode;
+  rawFailure.stdin.setRawMode = function (mode) {
+    setRaw.call(this, mode);
+    if (mode) throw Error("changed mode before throwing");
+  };
+  assert.equal(rawFailure.query(), undefined);
+  rawFailure.safe();
 
-  const spawnFailure = mockProcess({
-    onSpawn() {
-      throw new Error("spawn failed");
-    },
-  });
-  const spawnResult = withProcess(spawnFailure.process, () =>
-    queryOsc11("stdout", 100),
-  );
+  for (const operation of ["restore", "verify"]) {
+    const f = fixture();
+    const original = f.ops[operation];
+    let first = true;
+    f.ops[operation] = (...args) => {
+      if (first) { first = false; throw Error("transient cleanup failure"); }
+      return original(...args);
+    };
+    assert.equal(f.query(), undefined);
+    f.safe();
+  }
+  const nodeRestoreFailure = fixture();
+  const original = nodeRestoreFailure.stdin.setRawMode;
+  let failOnce = true;
+  nodeRestoreFailure.stdin.setRawMode = function (mode) {
+    if (!mode && failOnce) { failOnce = false; throw Error("restore failed"); }
+    original.call(this, mode);
+  };
+  assert.equal(nodeRestoreFailure.query(), undefined);
+  nodeRestoreFailure.safe();
 
-  const emptyResponse = mockProcess({
-    response: "",
-  });
-  const emptyResult = withProcess(emptyResponse.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  const oversizedResponse = mockProcess({
-    response: "x".repeat(4097),
-  });
-  const oversizedResult = withProcess(oversizedResponse.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  const malformedResult = mockProcess({
-    onSpawn() {
-      return {};
-    },
-  });
-  const malformedResponse = withProcess(malformedResult.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  const restoreFailure = mockProcess({
-    onSetRawMode() {
-      throw new Error("mode restore failed");
-    },
-  });
-  const restoreResult = withProcess(restoreFailure.process, () =>
-    queryOsc11("stdout", 100),
-  );
-
-  return [
-    timeout,
-    spawnFailure,
-    emptyResponse,
-    oversizedResponse,
-    malformedResult,
-    restoreFailure,
-  ].every(
-    (probe) =>
-      probe.process.stdin.isRaw === false &&
-      probe.rawModes.join(",") === "false",
-  ) &&
-    timeoutResult === undefined &&
-    spawnResult === undefined &&
-    emptyResult === undefined &&
-    oversizedResult === undefined &&
-    malformedResponse === undefined &&
-    restoreResult === undefined;
+  for (const operation of ["restore", "verify", "close"]) {
+    const f = fixture();
+    f.ops[operation] = () => { throw Error("permanent cleanup failure"); };
+    assert.throws(() => f.query(), /cleanup failed/);
+    assert.equal(f.lease.owned, true);
+    assert.equal(f.lease.failed, true);
+    const count = f.calls.length;
+    assert.equal(f.query(), undefined);
+    assert.equal(f.calls.length, count);
+  }
+  return true;
 }
 
-export function receivesScheduledResponseInChildProcess() {
-  const childProcess = process.getBuiltinModule?.("child_process");
-  if (typeof childProcess?.spawnSync !== "function") return false;
+export function responseDeadlineAndCleanupOwnership() {
+  const timeout = fixture({ delay: 101 });
+  assert.equal(timeout.query(), undefined);
+  timeout.safe();
 
-  const ffiUrl = new URL("../tty_ffi.mjs", import.meta.url).href;
-  const script = `
-    import { EventEmitter } from "node:events";
-    import { runOscQueryChild } from ${JSON.stringify(ffiUrl)};
+  const oversized = fixture({ response: "\x1b]11;" + "x".repeat(30) });
+  assert.equal(oversized.query(), undefined);
+  oversized.safe();
 
-    const rawModes = [];
-    const writes = [];
-    let resumed = false;
-    let paused = false;
+  const slowSetup = fixture({ delay: 20 });
+  const snapshot = slowSetup.ops.snapshot;
+  slowSetup.ops.snapshot = () => { slowSetup.advance(200); return snapshot(); };
+  assert.equal(slowSetup.query(), RESPONSE + "\x07");
+  slowSetup.safe();
 
-    class Input extends EventEmitter {
-      isRaw = false;
-      setRawMode(mode) {
-        rawModes.push(mode);
-        this.isRaw = mode;
-      }
-      resume() { resumed = true; }
-      pause() { paused = true; }
-    }
+  const blockedCleanup = fixture();
+  const restore = blockedCleanup.ops.restore;
+  blockedCleanup.ops.restore = mode => {
+    assert.equal(blockedCleanup.lease.owned, true);
+    assert.equal(blockedCleanup.query(), undefined);
+    blockedCleanup.advance(200);
+    return restore(mode);
+  };
+  assert.equal(blockedCleanup.query(), RESPONSE + "\x07");
+  blockedCleanup.safe();
 
-    const stdin = new Input();
-    const runtime = {
-      stdin,
-      stdout: {
-        write(value) {
-          writes.push(value);
-          setTimeout(
-            () => stdin.emit("data", Buffer.from(${JSON.stringify(`${RESPONSE}\x07`)})),
-            5,
-          );
-        },
-      },
-      getBuiltinModule(name) {
-        if (name !== "fs") return undefined;
-        return {
-          writeSync(fd, response) {
-            console.log(JSON.stringify({
-              fd,
-              paused,
-              rawModes,
-              response,
-              resumed,
-              writes,
-            }));
-          },
-        };
-      },
-    };
-
-    runOscQueryChild(runtime, "stdout", 50);
-  `;
-  const result = childProcess.spawnSync(
-    process.execPath,
-    ["--input-type=module", "--eval", script],
-    { encoding: "utf8", timeout: 1000 },
-  );
-  if (result.status !== 0 || result.signal !== null) return false;
-
-  try {
-    const probe = JSON.parse(result.stdout.trim());
-    return (
-      probe.fd === 3 &&
-      probe.paused === true &&
-      probe.rawModes.join(",") === "true,false" &&
-      probe.response === `${RESPONSE}\x07` &&
-      probe.resumed === true &&
-      probe.writes.join("") === "\x1b]11;?\x07"
-    );
-  } catch {
-    return false;
-  }
+  const late = fixture();
+  const read = late.ops.read;
+  late.ops.read = () => { const value = read(); late.advance(101); return value; };
+  assert.equal(late.query(), undefined);
+  late.safe();
+  return true;
 }
