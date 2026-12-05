@@ -38,6 +38,7 @@ const before = {
   data: input.listenerCount("data"),
   readable: input.listenerCount("readable"),
   descriptors: fs.readdirSync("/proc/self/fd").length,
+  children: fs.readFileSync("/proc/self/task/" + process.pid + "/children", "utf8").trim(),
 };
 fs.writeFileSync(directory + "/ready", "");
 while (!fs.existsSync(directory + "/go")) Atomics.wait(wait, 0, 0, 2);
@@ -105,6 +106,7 @@ const after = {
   data: input.listenerCount("data"),
   readable: input.listenerCount("readable"),
   descriptors: fs.readdirSync("/proc/self/fd").length,
+  children: fs.readFileSync("/proc/self/task/" + process.pid + "/children", "utf8").trim(),
 };
 if (scenario === "permanent-restore") {
   // A permanent failure must be distinct and poison the retained lease.
@@ -118,6 +120,9 @@ fs.writeFileSync(directory + "/result", JSON.stringify({
 }));
 // Keep the process alive so Node exit-mode reset cannot mask failed cleanup.
 while (!fs.existsSync(directory + "/exit")) Atomics.wait(wait, 0, 0, 2);
+// Release only the fixture's active-reader setup, after all state observations.
+input.pause();
+if (scenario === "busy") input.removeAllListeners("data");
 """
 
 IMPORT_PROBE = r"""
@@ -203,6 +208,8 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
             report = json.loads((case / "result").read_text())
             after = termios.tcgetattr(slave)
             assert before == after, f"Changed termios: {scenario}: {before} != {after}"
+            time.sleep(0.02)
+            assert after == termios.tcgetattr(slave), "Late terminal mutation after return"
             assert report["before"] == report["after"], f"Leaked Node state: {scenario}: {report}"
             success = scenario in ["bel", "st", "blocked-cleanup"]
             expected = (RESPONSE + (b"\x1b\\" if scenario == "st" else b"\x07")).decode()
@@ -248,12 +255,14 @@ def main():
             for stream in ["stdin", "stdout", "stderr"]:
                 for scenario in ["bel", "st"]:
                     run_case(directory, scenario, stream, initial_raw, deadline)
-        for scenario in [
-            "malformed", "timeout", "ordinary-input", "invalid", "busy",
-            "setup-failure", "raw-failure", "write-failure", "read-failure",
-            "restore-failure", "child-kill", "blocked-cleanup", "permanent-restore",
-            "different-tty",
-        ]:
+        for initial_raw in [False, True]:
+            for scenario in [
+                "malformed", "timeout", "ordinary-input", "invalid", "busy",
+                "setup-failure", "write-failure", "read-failure", "child-kill",
+                "blocked-cleanup", "permanent-restore", "different-tty",
+            ]:
+                run_case(directory, scenario, "stdout", initial_raw, deadline)
+        for scenario in ["raw-failure", "restore-failure"]:
             run_case(directory, scenario, "stdout", False, deadline)
         for stream in ["stdin", "stdout", "stderr"]:
             run_case(directory, "non-tty", stream, False, deadline)
