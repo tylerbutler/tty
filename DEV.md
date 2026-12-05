@@ -25,8 +25,8 @@ supports Ubuntu 26.04.
 - `just build` — compile the package
 - `just test` — run the Erlang and JavaScript test suites
 - `just format` — format the source and test files
-- `just lint` — check formatting
-- `just docs` — build the Hex documentation
+- `just lint` — check formatting and run glinter
+- `just docs` — build the Hex documentation and validate public API target metadata
 - `just change Fixed "Describe the change"` — add a changelog fragment
 - `just changelog-preview` (or `just changelog`) — preview version bumps without changing files
 - `just release-check` — check release configuration and fragments
@@ -148,19 +148,6 @@ Manual requests reserve their base commit with a pending
 exists. Fix and rerun that request. To abandon it, close its pending PR and
 clear the reservation on the recorded base commit after checking its state.
 Do not mark an unknown or partial publication successful.
-
-### Migration handoff
-
-Before this migration reaches main, close the old Changie release PR
-[#20](https://github.com/tylerbutler/tty/pull/20) and confirm that no old release
-run remains active. Do not merge that PR after migration.
-This onboarding change does not close the PR or change repository settings.
-
-Both pending entries retain their text and semantic bumps, so Trellis plans
-the same stable release, `1.1.1` to `1.2.0`. It will prepare a new
-`release/pending` PR from those fragments after migration.
-Legacy releases used `release/next`, so they do not require a historical
-`trellis/release` status seed for the new coordinator.
 
 ## Public API expectations
 
