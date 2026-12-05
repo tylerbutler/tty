@@ -1,0 +1,3 @@
+package = "tty"
+kind = "Added"
+body = "Add opt-in query_background(stream) using OSC 11, with non-TTY fallback and a 100 ms response-acquisition deadline after the query write. Environment-only detect_background remains unchanged."

@@ -1,6 +1,6 @@
 # tty
 
-TTY and ANSI color-support detection for Gleam. Works on both Erlang and JavaScript targets.
+TTY, ANSI color-support, and terminal background detection for Gleam. Works on both Erlang and JavaScript targets.
 
 [![Hex](https://img.shields.io/hexpm/v/tty)](https://hex.pm/packages/tty)
 [![Docs](https://img.shields.io/badge/docs-hexdocs-blue)](https://hexdocs.pm/tty)
@@ -39,7 +39,8 @@ output while stdout is being piped elsewhere.
 
 ## Color resolution rules
 
-`detect_color_level(stream)` evaluates in order (first match wins):
+`detect_color_level(stream)` probes TTY status only if neither environment
+override determines the result. It evaluates in order (first match wins):
 
 1. `NO_COLOR` set to any non-empty value → `NoColor`
 2. `FORCE_COLOR` set (overrides the TTY check) →
@@ -63,15 +64,22 @@ Notes:
 - `TERM=dumb` is matched exactly (`dumb`).
 - `TERM` containing `256` yields `Ansi256`.
 - `CI` is treated as enabled if the variable is set to any value.
+- `CI` alone does not enable color on non-TTY streams; rule 3 wins first.
 
 ## Background detection
 
-`detect_background(stream)` reports whether the terminal has a `Light` or
-`Dark` background, or `Unknown` when it cannot tell. It is environment-only
-and has no terminal I/O side effects. It reads the `COLORFGBG` environment
-variable (set by terminals such as rxvt and konsole) and inspects the background
-palette index. `COLORFGBG` is `fg;bg` or, in rxvt's extended form, `fg;xpm;bg`
-— the background is always the last `;`-separated field:
+`detect_background(stream)` reports whether the terminal has a `Light` or `Dark`
+background, or `Unknown` when it cannot tell. It reads the `COLORFGBG`
+environment variable (set by terminals such as rxvt and konsole) and inspects
+the background palette index. The signal is environment-wide: `stream` is
+accepted for API symmetry but does not affect the result, and detection does
+not gate on `is_tty(stream)`. Piped output can therefore still return `Light`
+or `Dark` when `COLORFGBG` provides a valid signal.
+
+`COLORFGBG` is `fg;bg` or, in rxvt's extended form, `fg;xpm;bg`.
+Exactly two or three fields and a nonempty foreground are
+required. The last field must be an unsigned ASCII decimal index, after
+trimming surrounding background whitespace:
 
 - `0`–`6` or `8` → `Dark`
 - `7` or `9`–`15` → `Light`
@@ -92,13 +100,26 @@ case detect_background(Stdout) {
 }
 ```
 
-For applications that explicitly opt into terminal I/O,
-`query_background(stream)` sends an OSC 11 query and uses the terminal's RGB
-response. It is impure: it briefly switches terminal input to raw mode, writes
-to the selected stream, and waits for a response with a fixed 100 ms timeout.
-It returns `Unknown` immediately for non-TTY streams and also falls back to
-`Unknown` on unsupported runtimes, timeouts, malformed responses, or transport
-errors. Terminal state is restored before it returns.
+## Public API guidance
+
+### Opt-in background queries
+
+`query_background(stream)` sends OSC 11 and classifies the terminal's RGB
+response as `Light` or `Dark`. Unlike `detect_background`, it performs terminal
+I/O: it writes to the selected stream and temporarily reads input in raw mode.
+Use it only while input is **exclusive and idle**, not alongside a prompt or
+another reader. Bytes after a response terminator remain unread. JavaScript
+returns ordinary prefix input to its input buffer; Erlang may consume it.
+Arbitrary interleaved typing and late replies are **not** guaranteed lossless.
+
+Response acquisition is bounded to **100 ms after the synchronous query write
+completes**. Setup, writing, and confirmed cleanup are outside that budget, so
+total call time can exceed 100 ms. The transport retains ownership until
+cleanup is confirmed. Ordinary unsupported configurations, timeouts, and
+malformed responses return `Unknown`; non-TTY streams return it immediately,
+without querying. A permanent JavaScript cleanup failure instead throws an
+explicit error and retains a poisoned lease that disables further queries.
+It is not hidden as a safe `Unknown`.
 
 ```gleam
 import tty.{Dark, Light, Stdout, Unknown, query_background}
@@ -110,11 +131,15 @@ case query_background(Stdout) {
 }
 ```
 
-Prefer `detect_background` when environment-only detection is sufficient. Use
-`query_background` only where the more accurate active probe and its terminal
-I/O side effects are acceptable.
+The active query is qualified on **Linux**, with OTP 26-28 and Node 20+
+(including 20.0.0 and 20.15.0). macOS and FreeBSD are capability-gated but
+unqualified; other platforms are unsupported. It requires a foreground
+controlling terminal shared by stdin and the selected stream, safe native
+raw-mode access, and available `ps`/`stty` facilities. Missing capabilities
+return `Unknown` before terminal mutation. Prefer `detect_background` when
+environment-only detection is sufficient; its behavior is unchanged.
 
-## Public API guidance
+### Stable surface
 
 For 1.x, this module intentionally exposes a small stable surface:
 
@@ -134,6 +159,9 @@ For 1.x, this module intentionally exposes a small stable surface:
 numeric rank; the integer mapping is an internal implementation detail.
 
 `Background` is likewise closed for 1.x (`Light`, `Dark`, `Unknown`).
+
+`detect_background` remains environment-only. Terminal querying is available
+only through the explicit `query_background` API.
 
 You can also gate behavior on the detected level without matching every
 variant:
@@ -166,18 +194,26 @@ Supported runtimes:
 - **Erlang target:** OTP ≥ 26
 - **JavaScript target:** Node ≥ 20 (or compatible runtime with `process.*`)
 
-In JavaScript runtimes without `process`/`process.env` (for example, browser
-or Worker contexts), this library degrades safely:
+On Erlang, OTP 27+ supplies per-stream TTY options. OTP 26 uses a
+capability-checked `prim_tty:isatty/1` fallback for missing options, probing
+each stream independently. Failed or unavailable probes return `False`.
+
+In JavaScript runtimes without `process` (for example, browser or Worker
+contexts), this library degrades safely:
 
 - `is_tty(_)` returns `False`
 - env vars are treated as unset
 - `detect_color_level(_)` resolves to `NoColor`
 - `detect_background(_)` resolves to `Unknown`
-- `query_background(_)` resolves to `Unknown`
+- `query_background(_)` resolves to `Unknown` without loading native modules
 
-The active OSC 11 query additionally requires safe raw-mode access to terminal
-input. Unsupported hosts and transports degrade to `Unknown`; non-TTY streams
-return `Unknown` without starting the query.
+If `process` provides streams but no `process.env`, environment variables
+are still treated as unset, but stream status is independent. For example,
+with `process = { stdout: { isTTY: true } }`:
+
+- `is_tty(Stdout)` returns `True`
+- `detect_color_level(Stdout)` returns `NoColor`
+- `detect_background(Stdout)` returns `Unknown`
 
 ## Requirements
 
@@ -191,8 +227,9 @@ return `Unknown` without starting the query.
 - **Getting `NoColor` unexpectedly:** check `NO_COLOR`, whether the stream is
   a TTY, and whether `TERM` is set to `dumb`.
 - **Need color in CI/non-TTY contexts:** set `FORCE_COLOR=1`, `2`, or `3`.
-- **Expected CI color but got none:** ensure `CI` is actually set in your
-  environment.
+- **Expected CI color but got none:** `CI` only supplies basic color after
+  the TTY check and higher-priority rules. For piped or redirected CI output,
+  set `FORCE_COLOR=1`, `2`, or `3`; non-empty `NO_COLOR` still takes precedence.
 
 For contributor setup, testing, and release workflow details, see [DEV.md](DEV.md).
 

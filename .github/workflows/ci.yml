@@ -7,15 +7,24 @@ on:
   workflow_call:
 
 jobs:
+  # The pinned setup-beam action does not support Ubuntu 26.04.
   # Target-independent checks: run once, not per version.
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     name: Checks
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # ratchet:actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7
 
       - name: Setup environment
         uses: ./.github/actions/setup
+
+      - name: Setup Trellis
+        uses: tylerbutler/actions/setup-trellis@40269ed66210884257a06ab9c0f7e2c4f987af05 # ratchet:tylerbutler/actions/setup-trellis@main
+        with:
+          version: "1.3.0"
+
+      - name: Check release configuration
+        run: just release-check
 
       - name: Lint (formatting + glinter)
         run: just lint
@@ -29,14 +38,14 @@ jobs:
   # Erlang target: sweep OTP across the supported range (claim: OTP >= 26).
   # Node is irrelevant to this target, so it is not installed here.
   test-erlang:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     name: Test Erlang (OTP ${{ matrix.otp }})
     strategy:
       fail-fast: false
       matrix:
         otp: ["26", "27", "28"]
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # ratchet:actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7
 
       - name: Setup environment
         uses: ./.github/actions/setup
@@ -48,19 +57,29 @@ jobs:
         run: gleam build --target erlang --warnings-as-errors
 
       - name: Run tests
+        timeout-minutes: 3
         run: gleam test --target erlang
+
+      - name: Check real PTY stream detection
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: timeout 120s python3 scripts/test-erlang-tty.py
 
   # JavaScript target: sweep Node across the supported range (claim: Node >= 20).
   # A fixed OTP only hosts the Gleam compiler; it does not affect JS output.
   test-javascript:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     name: Test JavaScript (Node ${{ matrix.node }})
+    env:
+      ERL_FLAGS: "+S 2:2 +SDcpu 1 +SDio 1"
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        node: ["20", "22", "24"]
+        node: ["20", "22", "24", "20.0.0", "20.15.0"]
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # ratchet:actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7
 
       - name: Setup environment
         uses: ./.github/actions/setup
@@ -74,4 +93,9 @@ jobs:
         run: gleam build --target javascript --warnings-as-errors
 
       - name: Run tests
+        timeout-minutes: 3
         run: gleam test --target javascript
+
+      - name: Check real PTY OSC transport and processless import
+        timeout-minutes: 3
+        run: timeout 120s python3 scripts/test-javascript-tty.py
