@@ -68,6 +68,27 @@ independent file/pipe redirection for all three streams, including the OTP 26
 fallback. Each child VM has a readiness handshake, a 15-second deadline, and
 cleanup on failure. CI runs this check on OTP 26, 27, and 28.
 
+The internal Erlang OSC transport is not a public Gleam API. On supported
+Unix OTP 26-28 terminals it pauses the native reader, verifies that stdin and
+the selected stream share the controlling terminal, and uses nonblocking raw
+reads without changing Erlang I/O options. Unsupported configurations return
+`{error, nil}` before terminal mutation.
+
+Its response deadline is at most 100 ms, starting after the query write
+completes. Setup, writes, and cleanup are synchronous and outside that budget;
+total call time may exceed 100 ms. One owner retains the exclusive query lease
+until input is closed, the exact terminal mode is restored, the helper exits,
+and the native reader acknowledges resumption. Caller termination does not
+kill that owner or abandon cleanup. Restoration failures return an error,
+never a successful response.
+
+OSC contracts use genuine PTYs with write/response handshakes for BEL, ST,
+malformed replies, and timeouts in shell and `-noshell` modes. They check
+terminal and Erlang I/O state, reader identity, unread input, ports, and caller
+mailboxes. Deliberately blocked operations use externally released gates and
+outer test limits; they do not reinterpret a whole-call timing tolerance as a
+response deadline.
+
 ## Release workflow
 
 ### Changelog entries and version planning

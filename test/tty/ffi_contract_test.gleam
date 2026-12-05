@@ -27,8 +27,12 @@ fn osc_timeout_is_bounded_and_restores() -> Bool
 fn osc_failures_and_exception_restore() -> Bool
 
 @target(erlang)
-@external(erlang, "tty_ffi_contract_probe", "osc_whole_call_timeout_is_bounded")
-fn osc_whole_call_timeout_is_bounded() -> Bool
+@external(erlang, "tty_ffi_contract_probe", "osc_response_deadline_and_operation_ordering")
+fn osc_response_deadline_and_operation_ordering() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "osc_caller_exit_keeps_cleanup_owned")
+fn osc_caller_exit_keeps_cleanup_owned() -> Bool
 
 @target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "osc_blocked_cleanup_restores_before_return")
@@ -119,8 +123,13 @@ pub fn osc_failures_and_exception_restore_test() {
 }
 
 @target(erlang)
-pub fn osc_whole_call_timeout_is_bounded_test() {
-  assert osc_whole_call_timeout_is_bounded()
+pub fn osc_response_deadline_and_operation_ordering_test() {
+  assert osc_response_deadline_and_operation_ordering()
+}
+
+@target(erlang)
+pub fn osc_caller_exit_keeps_cleanup_owned_test() {
+  assert osc_caller_exit_keeps_cleanup_owned()
 }
 
 @target(erlang)

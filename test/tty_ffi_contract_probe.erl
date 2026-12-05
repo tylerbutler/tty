@@ -1,24 +1,19 @@
 -module(tty_ffi_contract_probe).
--export([
-    invalid_env_name_returns_error/0,
-    invalid_env_value_returns_error/0,
-    osc_non_tty_has_no_side_effects/0,
-    osc_stream_fallback/0,
-    osc_success_restores_and_stops_at_terminator/0,
-    osc_timeout_is_bounded_and_restores/0,
-    osc_failures_and_exception_restore/0,
-    osc_whole_call_timeout_is_bounded/0,
-    osc_blocked_cleanup_restores_before_return/0,
-    osc_real_tty_handles_bare_reply/0,
-    pty_bare_reply_preserves_mode/1
-]).
-
--define(OSC_11_QUERY, <<27, "]11;?", 7>>).
--define(OSC_11_RESPONSE, <<27, "]11;rgb:ffff/0000/0000", 7>>).
+-export([invalid_env_name_returns_error/0, invalid_env_value_returns_error/0]).
 -export([incomplete_env_name_returns_error/0, incomplete_env_value_returns_error/0,
          forbidden_env_names_return_error/0]).
 -export([tty_options_and_fallback/0, tty_failures_return_false/0, isatty/1,
          pty_check/0]).
+-export([osc_non_tty_has_no_side_effects/0, osc_stream_fallback/0,
+         osc_success_restores_and_stops_at_terminator/0,
+         osc_timeout_is_bounded_and_restores/0, osc_failures_and_exception_restore/0,
+         osc_response_deadline_and_operation_ordering/0,
+         osc_blocked_cleanup_restores_before_return/0,
+         osc_caller_exit_keeps_cleanup_owned/0,
+         osc_real_tty_handles_bare_reply/0, pty_bare_reply_preserves_mode/1]).
+
+-define(OSC_11_QUERY, <<27, "]11;?", 7>>).
+-define(OSC_11_RESPONSE, <<27, "]11;rgb:ffff/0000/0000", 7>>).
 
 invalid_env_name_returns_error() ->
     tty_ffi:get_env(<<255>>) =:= {error, nil}.
@@ -34,8 +29,7 @@ osc_non_tty_has_no_side_effects() ->
     lists:all(fun(Stream) ->
         reset_probe(),
         Options = lists:keystore(Stream, 1, terminal_options(), {Stream, false}),
-        Ops = fake_ops(Options, []),
-        Result = tty_ffi:query_background_with_ops(Stream, 100, Ops),
+        Result = tty_ffi:query_background_with_ops(Stream, 100, fake_ops(Options, <<>>)),
         Result =:= {error, nil} andalso events() =:= [{getopts, standard_io}]
     end, [stdin, stdout, stderr]).
 
@@ -58,165 +52,213 @@ osc_stream_fallback() ->
     ]).
 
 osc_success_restores_and_stops_at_terminator() ->
-    BelResponse = <<27, "]11;rgb:ff/00/00", 7>>,
+    Results = [begin
+        reset_probe(),
+        Ops = fake_ops(terminal_options(), <<Response/binary, "unread">>),
+        Result = tty_ffi:query_background_with_ops(Stream, 100, Ops),
+        Result =:= {ok, Response} andalso remaining_input() =:= <<"unread">> andalso
+            lists:member({write, {fake_input, Stream}, ?OSC_11_QUERY}, events()) andalso
+            restored()
+    end || {Stream, Response} <- [
+        {stdout, <<27, "]11;rgb:ff/00/00", 7>>},
+        {stderr, <<27, "]11;rgb:0000/ffff/0000", 27, $\\>>},
+        {stdin, <<"malformed", 7>>}
+    ]],
     reset_probe(),
-    BelResult = tty_ffi:query_background_with_ops(
-        stdout,
-        100,
-        fake_ops(terminal_options(), <<BelResponse/binary, "unread">>)
-    ),
-    BelState = {events(), remaining_input()},
-
-    StResponse = <<27, "]11;rgb:0000/ffff/0000", 27, $\\>>,
-    reset_probe(),
-    StResult = tty_ffi:query_background_with_ops(
-        stderr,
-        100,
-        fake_ops(terminal_options(), <<StResponse/binary, "unread">>)
-    ),
-    StState = {events(), remaining_input()},
-
-    BelResult =:= {ok, BelResponse} andalso
-        restored_after_query(BelState, standard_io) andalso
-        StResult =:= {ok, StResponse} andalso
-        restored_after_query(StState, standard_error).
+    LongInput = <<(binary:copy(<<"x">>, 25))/binary, "unread">>,
+    LongOps = fake_ops(terminal_options(), LongInput),
+    Bounded = tty_ffi:query_background_with_ops(stdout, 100, LongOps) =:= {error, nil}
+        andalso remaining_input() =:= <<"unread">> andalso restored(),
+    Bounded andalso lists:all(fun(Result) -> Result end, Results).
 
 osc_timeout_is_bounded_and_restores() ->
     reset_probe(),
     Ops = fake_ops(terminal_options(), <<>>),
-    set_probe(probe_read_result, {error, nil}),
-    Result = tty_ffi:query_background_with_ops(
-        stdout,
-        1000,
-        Ops
-    ),
-    ReadTimeouts = [Timeout || {read, Timeout} <- events()],
-    Result =:= {error, nil} andalso
-        ReadTimeouts =/= [] andalso
-        lists:all(fun(Timeout) -> Timeout =< 100 end, ReadTimeouts) andalso
-        restored(events()).
+    Before = element(2, erlang:process_info(self(), messages)),
+    Started = erlang:monotonic_time(millisecond),
+    Result = tty_ffi:query_background_with_ops(stdout, 1000, Ops),
+    Elapsed = erlang:monotonic_time(millisecond) - Started,
+    Timeouts = [Timeout || {read, Timeout} <- events()],
+    After = element(2, erlang:process_info(self(), messages)),
+    Result =:= {error, nil} andalso Elapsed >= 100 andalso Timeouts =/= [] andalso
+        hd(Timeouts) =< 100 andalso Timeouts =:= lists:reverse(lists:sort(Timeouts)) andalso
+        Before =:= After andalso restored().
 
 osc_failures_and_exception_restore() ->
-    WriteErrorRestored = failure_restores(write_result, {error, closed}),
-    ReadErrorRestored = failure_restores(probe_read_result, {error, closed}),
-    ExceptionRestored = failure_restores(probe_read_result, raise),
-    RawModeErrorRestored = raw_mode_failure_restores(),
-    WriteErrorRestored andalso
-        ReadErrorRestored andalso
-        ExceptionRestored andalso
-        RawModeErrorRestored.
-
-raw_mode_failure_restores() ->
-    reset_probe(),
-    Ops = fake_ops(terminal_options(), <<"ignored">>),
-    set_probe(set_terminal_raw_result, {error, denied}),
-    Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
-    Result =:= {error, nil} andalso
-        events() =:=
-            [
-                {getopts, standard_io},
-                get_terminal_mode,
-                {set_terminal_raw, saved_mode},
-                {restore_terminal_mode, saved_mode}
-            ].
-
-failure_restores(Key, Value) ->
-    reset_probe(),
-    Ops = fake_ops(terminal_options(), <<"ignored">>),
-    set_probe(Key, Value),
-    Result = tty_ffi:query_background_with_ops(
-        stdout,
-        100,
-        Ops
-    ),
-    Result =:= {error, nil} andalso restored(events()).
-
-osc_whole_call_timeout_is_bounded() ->
-    Results = [
-        blocked_op_is_bounded(Operation) || Operation <-
-        [
-            {getopts, fun(_Device) -> timer:sleep(250), terminal_options() end},
-            {get_terminal_mode, fun(_QueryProcess) ->
-                timer:sleep(250), {ok, saved_mode}
-            end},
-            {write, fun(_Device, _Data) -> timer:sleep(250), ok end},
-            {close_input, fun(_Input, _Timeout) -> timer:sleep(250), ok end},
-            {restore_terminal_mode, fun(_Mode) -> timer:sleep(250), ok end}
-        ]
-    ],
+    Results = [begin
+        reset_probe(),
+        Ops = fake_ops(terminal_options(), ?OSC_11_RESPONSE),
+        set_probe(Key, Failure),
+        tty_ffi:query_background_with_ops(stdout, 100, Ops) =:= {error, nil} andalso
+            restored()
+    end || Key <- [pause_input, set_terminal_raw, write, read, close_input,
+                   restore_terminal_mode, resume_input],
+           Failure <- [{error, denied}, raise, throws, exits]],
     lists:all(fun(Result) -> Result end, Results).
 
-blocked_op_is_bounded({Key, BlockingFun}) ->
+osc_response_deadline_and_operation_ordering() ->
+    Results = [gated_operation(Key) || Key <- [
+        getopts, get_reader, pause_input, get_terminal_mode, set_terminal_raw,
+        open_input, write, read, close_input, restore_terminal_mode, resume_input
+    ]],
+    lists:all(fun(Result) -> Result end, Results).
+
+gated_operation(Key) ->
     reset_probe(),
-    Response = <<27, "]11;rgb:ff/00/00", 7>>,
-    Ops = maps:put(Key, BlockingFun, fake_ops(terminal_options(), Response)),
-    StartedAt = erlang:monotonic_time(millisecond),
-    Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
-    Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
-    io:format("OSC blocked ~p: result=~p elapsed=~p ms~n", [Key, Result, Elapsed]),
-    Result =:= {error, nil} andalso Elapsed =< 100.
+    Ops0 = fake_ops(terminal_options(), ?OSC_11_RESPONSE),
+    Table = probe_table(),
+    Parent = self(),
+    Gate = make_ref(),
+    Base = maps:get(Key, Ops0),
+    Block = fun(Args) ->
+        Parent ! {Gate, self()},
+        receive {Gate, release} -> erlang:apply(Base, Args)
+        after 2000 -> error(gate_timeout)
+        end
+    end,
+    Gated = case erlang:fun_info(Base, arity) of
+        {arity, 0} -> fun() -> Block([]) end;
+        {arity, 1} -> fun(A) -> Block([A]) end;
+        {arity, 2} -> fun(A, B) -> Block([A, B]) end
+    end,
+    Ops = maps:put(Key, Gated, Ops0),
+    Reply = make_ref(),
+    {Caller, CallerMonitor} = spawn_monitor(fun() ->
+        Parent ! {Reply, tty_ffi:query_background_with_ops(stdout, 100, Ops)}
+    end),
+    Owner = receive {Gate, Pid} -> Pid after 1000 -> error(gate_not_reached) end,
+    OwnerMonitor = erlang:monitor(process, Owner),
+    try
+        %% Deliberately withhold an operation past the RESPONSE budget. This
+        %% is a no-early-return assertion, not a whole-call timeout tolerance.
+        Early = receive {Reply, _} -> true after 125 -> false end,
+        Exclusive = competing_query_is_rejected(Ops0, Table),
+        Owner ! {Gate, release},
+        Result = receive {Reply, Value} -> Value after 2000 -> error(query_timeout) end,
+        await_down(Caller, CallerMonitor),
+        await_down(Owner, OwnerMonitor),
+        Expected = case Key of read -> {error, nil}; _ -> {ok, ?OSC_11_RESPONSE} end,
+        not Early andalso Exclusive andalso Result =:= Expected andalso restored()
+    after
+        Owner ! {Gate, release},
+        finish_caller(Caller, CallerMonitor),
+        erlang:demonitor(OwnerMonitor, [flush])
+    end.
+
+competing_query_is_rejected(Ops, Table) ->
+    Competing = maps:put(getopts, fun(_) ->
+        record(Table, unexpected_competing_operation),
+        terminal_options()
+    end, Ops),
+    tty_ffi:query_background_with_ops(stdout, 100, Competing) =:= {error, nil} andalso
+        not lists:member(unexpected_competing_operation, events()).
 
 osc_blocked_cleanup_restores_before_return() ->
     reset_probe(),
     Ops0 = fake_ops(terminal_options(), ?OSC_11_RESPONSE),
     Table = probe_table(),
-    OriginalOptions = [{echo, true}, {binary, false}, {encoding, unicode}, {log, none}],
+    Original = [{echo, true}, {binary, false}, {encoding, unicode}],
     Parent = self(),
-    {Server, Monitor} = spawn_monitor(fun() ->
-        blocked_restore_io_server(Table, OriginalOptions, Parent)
+    Gate = make_ref(),
+    {Server, ServerMonitor} = spawn_monitor(fun() ->
+        blocked_restore_io_server(Table, Original, Parent, Gate)
     end),
-    Ops = maps:put(setopts, fun(_Device, Options) ->
-        io:setopts(Server, Options)
-    end, Ops0),
-    try
-        StartedAt = erlang:monotonic_time(millisecond),
-        Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
-        Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
-        OptionsAtReturn = probe_value(Table, current_options),
-        Pending = probe_value(Table, restore_pending),
-        io:format(
-            "OSC blocked cleanup: result=~p elapsed=~p ms options_at_return=~p "
-            "restore_pending=~p~n",
-            [Result, Elapsed, OptionsAtReturn, Pending]
-        ),
-        Server ! release_restore,
-        receive
-            {restore_finished, Server} -> ok
-        after 1000 ->
-            error(restore_handshake_timeout)
+    Ops = Ops0#{
+        set_terminal_raw => fun(Mode) ->
+            Parent ! {Gate, owner, self()},
+            ok = io:setopts(Server, [binary, {encoding, latin1}, {echo, false}]),
+            erlang:apply(maps:get(set_terminal_raw, Ops0), [Mode])
         end,
-        Result =:= {error, nil} andalso Elapsed =< 100 andalso
-            OptionsAtReturn =:= OriginalOptions
-    after
-        exit(Server, kill),
-        receive
-            {'DOWN', Monitor, process, Server, _} -> ok
-        after 1000 ->
-            error(server_cleanup_timeout)
+        restore_terminal_mode => fun(Mode) ->
+            ok = io:setopts(Server, Original),
+            erlang:apply(maps:get(restore_terminal_mode, Ops0), [Mode])
         end
+    },
+    Reply = make_ref(),
+    {Caller, CallerMonitor} = spawn_monitor(fun() ->
+        Parent ! {Reply, tty_ffi:query_background_with_ops(stdout, 100, Ops)}
+    end),
+    Owner = receive {Gate, owner, Pid} -> Pid after 1000 -> error(owner_timeout) end,
+    try
+        receive {Gate, restore_pending} -> ok after 1000 -> error(restore_timeout) end,
+        Early = receive {Reply, _} -> true after 125 -> false end,
+        Exclusive = competing_query_is_rejected(Ops0, Table),
+        PendingOptions = probe_value(Table, current_options),
+        Server ! {Gate, release},
+        Result = receive {Reply, Value} -> Value after 2000 -> error(query_timeout) end,
+        await_down(Caller, CallerMonitor),
+        await_down(Server, ServerMonitor),
+        not Early andalso Exclusive andalso PendingOptions =/= Original andalso
+            Result =:= {ok, ?OSC_11_RESPONSE} andalso
+            probe_value(Table, current_options) =:= Original andalso
+            not erlang:is_process_alive(Owner) andalso restored()
+    after
+        Server ! {Gate, release},
+        finish_caller(Caller, CallerMonitor),
+        finish_caller(Server, ServerMonitor)
     end.
 
-%% A real I/O request remains owned by its server when the requester dies.
-%% Gate restoration explicitly, rather than relying on a delayed reply.
-blocked_restore_io_server(Table, OriginalOptions, Parent) ->
+blocked_restore_io_server(Table, Original, Parent, Gate) ->
     receive
-        {io_request, From, ReplyAs, {setopts, OriginalOptions}} ->
-            true = ets:insert(Table, {restore_pending, true}),
-            receive
-                release_restore -> ok
-            after 1000 ->
-                error(restore_release_timeout)
-            end,
-            true = ets:insert(Table, {current_options, OriginalOptions}),
-            From ! {io_reply, ReplyAs, ok},
-            Parent ! {restore_finished, self()};
+        {io_request, From, ReplyAs, {setopts, Original}} ->
+            Parent ! {Gate, restore_pending},
+            receive {Gate, release} -> ok after 2000 -> error(restore_gate_timeout) end,
+            true = ets:insert(Table, {current_options, Original}),
+            From ! {io_reply, ReplyAs, ok};
         {io_request, From, ReplyAs, {setopts, Options}} ->
             true = ets:insert(Table, {current_options, Options}),
             From ! {io_reply, ReplyAs, ok},
-            blocked_restore_io_server(Table, OriginalOptions, Parent)
-    after 1000 ->
-        error(setopts_handshake_timeout)
+            blocked_restore_io_server(Table, Original, Parent, Gate)
+    after 2000 ->
+        error(setopts_timeout)
     end.
+
+osc_caller_exit_keeps_cleanup_owned() ->
+    reset_probe(),
+    Ops0 = fake_ops(terminal_options(), ?OSC_11_RESPONSE),
+    Table = probe_table(),
+    Parent = self(),
+    Gate = make_ref(),
+    Ops = maps:put(set_terminal_raw, fun(Mode) ->
+        Parent ! {Gate, self()},
+        receive {Gate, release} -> erlang:apply(maps:get(set_terminal_raw, Ops0), [Mode])
+        after 2000 -> error(gate_timeout)
+        end
+    end, Ops0),
+    {Caller, CallerMonitor} = spawn_monitor(fun() ->
+        tty_ffi:query_background_with_ops(stdout, 100, Ops)
+    end),
+    Owner = receive {Gate, Pid} -> Pid after 1000 -> error(owner_timeout) end,
+    OwnerMonitor = erlang:monitor(process, Owner),
+    try
+        exit(Caller, kill),
+        await_down(Caller, CallerMonitor),
+        Exclusive = competing_query_is_rejected(Ops0, Table),
+        Owner ! {Gate, release},
+        await_down(Owner, OwnerMonitor),
+        Exclusive andalso restored() andalso
+            not lists:any(fun
+                ({write, _, _}) -> true;
+                (_) -> false
+            end, events()) andalso
+            tty_ffi:query_background_with_ops(stdout, 100, Ops0) =:= {ok, ?OSC_11_RESPONSE}
+    after
+        Owner ! {Gate, release},
+        finish_caller(Caller, CallerMonitor),
+        erlang:demonitor(OwnerMonitor, [flush])
+    end.
+
+await_down(Pid, Monitor) ->
+    receive {'DOWN', Monitor, process, Pid, _} -> ok
+    after 2000 -> error(process_did_not_stop)
+    end.
+
+finish_caller(Pid, Monitor) ->
+    case erlang:is_process_alive(Pid) of
+        true -> exit(Pid, kill);
+        false -> ok
+    end,
+    erlang:demonitor(Monitor, [flush]).
 
 osc_real_tty_handles_bare_reply() ->
     case {os:type(), os:find_executable("script"), os:find_executable("erl")} of
@@ -224,307 +266,242 @@ osc_real_tty_handles_bare_reply() ->
             Ebin = filename:dirname(code:which(tty_ffi)),
             ProbeEbin = filename:dirname(code:which(?MODULE)),
             Results = [
-                pty_query_succeeds(Mode, Terminator, Platform, Script, Erl, Ebin, ProbeEbin)
-                || Mode <- [noshell, interactive], Terminator <- [bel, st]
+                pty_query_succeeds(Mode, Case, Platform, Script, Erl, Ebin, ProbeEbin)
+                || Mode <- [noshell, interactive], Case <- [bel, st, timeout, malformed]
             ],
             lists:all(fun(Result) -> Result end, Results);
-        {{unix, _Platform}, _Script, _Erl} ->
-            false;
-        _ ->
-            true
+        {{unix, _}, _, _} -> false;
+        _ -> true
     end.
 
-pty_query_succeeds(Mode, Terminator, Platform, Script, Erl, Ebin, ProbeEbin) ->
-    io:format("PTY case: ~p/~p~n", [Mode, Terminator]),
-    Eval = pty_eval(Terminator),
-    ErlArgs =
-        case Mode of
-            noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, "-eval", Eval];
-            interactive -> ["-pa", Ebin, ProbeEbin]
-        end,
-    ScriptArgs = script_args(
-        Platform, Erl, ["+S", "2:2", "+SDcpu", "1", "+SDio", "1" | ErlArgs]
-    ),
-    Port = open_port(
-        {spawn_executable, Script},
-        [binary, exit_status, use_stdio, stderr_to_stdout, {args, ScriptArgs}]
-    ),
+pty_query_succeeds(Mode, Case, Platform, Script, Erl, Ebin, ProbeEbin) ->
+    io:format("PTY case: ~p/~p~n", [Mode, Case]),
+    Eval = "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(" ++
+        atom_to_list(Case) ++ "), io:format(\"PTY_RESULT=~p~n\",[Result]), halt().",
+    ErlArgs = case Mode of
+        noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, "-eval", Eval];
+        interactive -> ["-pa", Ebin, ProbeEbin]
+    end,
+    Args = ["+S", "2:2", "+SDcpu", "1", "+SDio", "1" | ErlArgs],
+    Port = open_port({spawn_executable, Script}, [
+        binary, exit_status, use_stdio, stderr_to_stdout,
+        {env, [{"TERM", "xterm"}]}, {args, script_args(Platform, Erl, Args)}
+    ]),
     try
-        Started =
-            case Mode of
-                noshell ->
-                    true;
-                interactive ->
-                    case receive_until(Port, <<"1>">>, 5000, <<>>) of
-                        {ok, _Output} ->
-                            erlang:port_command(Port, [Eval, "\n"]);
-                        error ->
-                            false
-                    end
-            end,
-        Started =:= true andalso complete_pty_query(Port, Terminator)
+        Started = case Mode of
+            noshell -> true;
+            interactive ->
+                case receive_until(Port, <<"1>">>, 5000, <<>>) of
+                    {ok, _} -> erlang:port_command(Port, [Eval, "\n"]);
+                    error -> false
+                end
+        end,
+        Started andalso complete_pty_query(Port, Case)
     after
         catch erlang:port_close(Port)
     end.
 
-complete_pty_query(Port, Terminator) ->
+complete_pty_query(Port, Case) ->
     case receive_until(Port, ?OSC_11_QUERY, 5000, <<>>) of
-        {ok, _Output} ->
-            true = erlang:port_command(Port, pty_response(Terminator)),
-            case receive_until(Port, <<"PTY_RESULT=true">>, 5000, <<>>) of
-                {ok, _ResultOutput} -> wait_for_exit(Port, 5000);
+        {ok, _} ->
+            case Case of
+                timeout -> ok;
+                _ ->
+                    Response = pty_response(Case),
+                    true = erlang:port_command(Port, <<Response/binary, "unread\n">>)
+            end,
+            case receive_until(Port, <<"PTY_QUERY_DONE">>, 5000, <<>>) of
+                {ok, DoneOutput} ->
+                    case Case of
+                        timeout -> true = erlang:port_command(Port, <<"unread\n">>);
+                        _ -> ok
+                    end,
+                    case receive_until(Port, <<"PTY_RESULT=true">>, 5000, DoneOutput) of
+                        {ok, _} -> wait_for_exit(Port, 5000);
+                        error -> false
+                    end;
                 error -> false
             end;
-        error ->
-            false
+        error -> false
     end.
-
-pty_eval(Terminator) ->
-    "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(" ++
-        atom_to_list(Terminator) ++ "), "
-        "io:format(\"PTY_RESULT=~p~n\",[Result]), halt().".
 
 pty_response(bel) -> ?OSC_11_RESPONSE;
-pty_response(st) -> <<27, "]11;rgb:ffff/0000/0000", 27, $\\>>.
+pty_response(st) -> <<27, "]11;rgb:ffff/0000/0000", 27, $\\>>;
+pty_response(malformed) -> <<"malformed", 7>>.
 
-pty_bare_reply_preserves_mode(Terminator) ->
-    TtyName = string:trim(
-        os:cmd("ps -o tty= -p " ++ os:getpid() ++ " 2>/dev/null")
-    ),
-    case valid_pty_name(TtyName) of
-        true ->
-            Device = filename:join("/dev", TtyName),
-            Before = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
-            OptionsBefore = io:getopts(),
-            StartedAt = erlang:monotonic_time(millisecond),
-            Result = tty_ffi:query_background(stdout, 100),
-            Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
-            After = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
-            OptionsAfter = io:getopts(),
-            io:format(
-                "PTY observed result=~p elapsed=~p ms mode_before=~p mode_after=~p "
-                "opts_before=~p opts_after=~p reader=~p~n",
-                [Result, Elapsed, Before, After, OptionsBefore, OptionsAfter,
-                 whereis(user_drv_reader)]
-            ),
-            Result =:= {ok, pty_response(Terminator)} andalso
-                Elapsed =< 100 andalso
-                Before =/= [] andalso
-                After =:= Before andalso
-                OptionsAfter =:= OptionsBefore;
-        false ->
-            false
-    end.
+pty_bare_reply_preserves_mode(Case) ->
+    TtyName = string:trim(os:cmd("ps -o tty= -p " ++ os:getpid() ++ " 2>/dev/null")),
+    true = valid_pty_name(TtyName),
+    Device = filename:join("/dev", TtyName),
+    Before = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
+    OptionsBefore = io:getopts(),
+    ReaderBefore = whereis(user_drv_reader),
+    PortsBefore = lists:sort(erlang:ports()),
+    MailBefore = element(2, erlang:process_info(self(), messages)),
+    Stream = case Case of st -> stderr; timeout -> stdin; _ -> stdout end,
+    Result = tty_ffi:query_background(Stream, 100),
+    MailAfter = element(2, erlang:process_info(self(), messages)),
+    PortsAfter = lists:sort(erlang:ports()),
+    After = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
+    OptionsAfter = io:getopts(),
+    ReaderAfter = whereis(user_drv_reader),
+    Expected = case Case of timeout -> {error, nil}; _ -> {ok, pty_response(Case)} end,
+    io:format("PTY_QUERY_DONE result=~w mode_restored=~w opts_restored=~w "
+              "reader_preserved=~w ports_preserved=~w mailbox_preserved=~w~n",
+        [Result, Before =:= After, OptionsBefore =:= OptionsAfter,
+         ReaderBefore =:= ReaderAfter, PortsBefore =:= PortsAfter, MailBefore =:= MailAfter]),
+    Unread = io:get_line(""),
+    (Unread =:= "unread\n" orelse Unread =:= <<"unread\n">>) andalso
+        Result =:= Expected andalso Before =/= [] andalso Before =:= After andalso
+        OptionsBefore =:= OptionsAfter andalso ReaderBefore =:= ReaderAfter andalso
+        PortsBefore =:= PortsAfter andalso MailBefore =:= MailAfter.
 
-valid_pty_name([]) ->
-    false;
+valid_pty_name([]) -> false;
 valid_pty_name(Name) ->
-    Segments = string:split(Name, "/", all),
-    lists:all(
-        fun(Segment) ->
-            Segment =/= [] andalso
-                Segment =/= "." andalso
-                Segment =/= ".." andalso
-                lists:all(
-                    fun(Char) ->
-                        (Char >= $a andalso Char =< $z) orelse
-                            (Char >= $A andalso Char =< $Z) orelse
-                            (Char >= $0 andalso Char =< $9) orelse
-                            lists:member(Char, "_-")
-                    end,
-                    Segment
-                )
-        end,
-        Segments
-    ).
+    lists:all(fun(Segment) ->
+        Segment =/= [] andalso Segment =/= "." andalso Segment =/= ".." andalso
+            lists:all(fun(Char) ->
+                (Char >= $a andalso Char =< $z) orelse
+                (Char >= $A andalso Char =< $Z) orelse
+                (Char >= $0 andalso Char =< $9) orelse lists:member(Char, "_-")
+            end, Segment)
+    end, string:split(Name, "/", all)).
 
-script_args(darwin, Erl, ErlArgs) ->
-    ["-q", "/dev/null", Erl | ErlArgs];
-script_args(_Platform, Erl, ErlArgs) ->
-    Command = string:join([shell_quote(Arg) || Arg <- [Erl | ErlArgs]], " "),
+script_args(darwin, Erl, Args) -> ["-q", "/dev/null", Erl | Args];
+script_args(_, Erl, Args) ->
+    Command = string:join([shell_quote(Arg) || Arg <- [Erl | Args]], " "),
     ["-q", "-c", Command, "/dev/null"].
 
 shell_quote(Arg) ->
     "'" ++ lists:flatten(string:replace(Arg, "'", "'\\''", all)) ++ "'".
 
-receive_until(Port, Marker, TimeoutMs, Acc) ->
-    Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
-    receive_until_deadline(Port, Marker, Deadline, Acc).
+receive_until(Port, Marker, Timeout, Acc) ->
+    receive_until_deadline(Port, Marker, erlang:monotonic_time(millisecond) + Timeout, Acc).
 
 receive_until_deadline(Port, Marker, Deadline, Acc) ->
     case binary:match(Acc, Marker) of
-        {_, _} ->
-            {ok, Acc};
+        {_, _} -> {ok, Acc};
         nomatch ->
             Remaining = max(0, Deadline - erlang:monotonic_time(millisecond)),
             receive
                 {Port, {data, Data}} ->
                     receive_until_deadline(Port, Marker, Deadline, <<Acc/binary, Data/binary>>);
-                {Port, {exit_status, _Status}} ->
-                    io:format("PTY exited before ~p: ~p~n", [Marker, Acc]),
+                {Port, {exit_status, _}} ->
+                    io:format("PTY exited before ~p: ~ts~n", [Marker, Acc]),
                     error
             after Remaining ->
-                io:format("PTY timed out before ~p: ~p~n", [Marker, Acc]),
+                io:format("PTY timed out before ~p: ~ts~n", [Marker, Acc]),
                 error
             end
     end.
 
-wait_for_exit(Port, TimeoutMs) ->
+wait_for_exit(Port, Timeout) ->
     receive
         {Port, {exit_status, 0}} -> true;
-        {Port, {exit_status, _Status}} -> false
-    after TimeoutMs ->
-        false
+        {Port, {exit_status, _}} -> false
+    after Timeout -> false
     end.
 
 terminal_options() ->
-    [
-        {echo, true},
-        {binary, false},
-        {encoding, unicode},
-        {log, none},
-        {terminal, true},
-        {stdin, true},
-        {stdout, true},
-        {stderr, true}
-    ].
+    [{echo, true}, {binary, false}, {encoding, unicode}, {log, none},
+     {terminal, true}, {stdin, true}, {stdout, true}, {stderr, true}].
 
 fake_ops(Options, Input) ->
     Table = ets:new(?MODULE, [ordered_set, public]),
-    true = ets:insert(Table, [{sequence, 0}, {probe_input, Input}]),
+    true = ets:insert(Table, [
+        {sequence, 0}, {probe_input, Input}, {mode, saved_mode},
+        {reader_paused, false}, {input_open, false}
+    ]),
     put(probe_table, Table),
     #{
-        getopts => fun(Device) ->
-            record(Table, {getopts, Device}),
-            Options
-        end,
+        getopts => fun(Device) -> record(Table, {getopts, Device}), Options end,
         isatty => fun(Key) ->
             record(Table, {isatty, Key}),
-            case probe_value(Table, isatty_result) of
-                raise -> error(injected_probe_failure);
-                Value -> Value =:= true
-            end
+            operation_result(Table, isatty_result, false)
         end,
-        setopts => fun(Device, NewOptions) ->
-            record(Table, {setopts, Device, NewOptions}),
-            ok
+        get_reader => fun() -> record(Table, get_reader), {ok, fake_reader} end,
+        pause_input => fun(Reader) ->
+            record(Table, {pause_input, Reader}),
+            true = ets:insert(Table, {reader_paused, true}),
+            operation_result(Table, pause_input, ok)
         end,
-        get_terminal_mode => fun(_QueryProcess) ->
-            record(Table, get_terminal_mode),
-            {ok, saved_mode}
+        resume_input => fun(Reader) ->
+            record(Table, {resume_input, Reader}),
+            true = ets:insert(Table, {reader_paused, false}),
+            operation_result(Table, resume_input, ok)
+        end,
+        get_terminal_mode => fun(Stream) ->
+            record(Table, {get_terminal_mode, Stream}),
+            {ok, {saved_mode, Stream}}
         end,
         set_terminal_raw => fun(Mode) ->
             record(Table, {set_terminal_raw, Mode}),
-            case probe_value(Table, set_terminal_raw_result) of
-                undefined -> ok;
-                RawResult -> RawResult
-            end
+            true = ets:insert(Table, {mode, raw}),
+            operation_result(Table, set_terminal_raw, ok)
         end,
         restore_terminal_mode => fun(Mode) ->
             record(Table, {restore_terminal_mode, Mode}),
-            ok
+            true = ets:insert(Table, {mode, saved_mode}),
+            operation_result(Table, restore_terminal_mode, ok)
         end,
-        pause_input => fun(Timeout) ->
-            record(Table, {pause_input, Timeout}),
-            {ok, fake_reader}
+        open_input => fun({saved_mode, Stream}) ->
+            record(Table, {open_input, Stream}),
+            true = ets:insert(Table, {input_open, true}),
+            {ok, {fake_input, Stream}}
         end,
-        resume_input => fun(Reader, Timeout) ->
-            record(Table, {resume_input, Reader, Timeout}),
-            ok
-        end,
-        open_input => fun() ->
-            record(Table, open_input),
-            {ok, fake_input}
-        end,
-        close_input => fun(InputHandle, _Timeout) ->
+        close_input => fun(InputHandle) ->
             record(Table, {close_input, InputHandle}),
-            ok
+            true = ets:insert(Table, {input_open, false}),
+            operation_result(Table, close_input, ok)
         end,
-        write => fun(Device, Data) ->
-            record(Table, {write, Device, Data}),
-            case probe_value(Table, write_result) of
-                undefined -> ok;
-                WriteResult -> WriteResult
-            end
+        write => fun(InputHandle, Data) ->
+            record(Table, {write, InputHandle, Data}),
+            operation_result(Table, write, ok)
         end,
         read => fun(_InputHandle, Timeout) ->
             record(Table, {read, Timeout}),
-            fake_read(Table)
+            operation_result(Table, read, fun() -> fake_read(Table) end)
         end
     }.
 
-fake_read(Table) ->
-    case probe_value(Table, probe_read_result) of
-        raise ->
-            error(injected_read_failure);
-        undefined ->
-            case probe_value(Table, probe_input) of
-                <<Byte, Rest/binary>> ->
-                    true = ets:insert(Table, {probe_input, Rest}),
-                    {ok, <<Byte>>};
-                <<>> ->
-                    {error, nil}
-            end;
-        ReadResult ->
-            ReadResult
+operation_result(Table, Key, Default) ->
+    case probe_value(Table, Key) of
+        raise -> error(injected_failure);
+        throws -> throw(injected_failure);
+        exits -> exit(injected_failure);
+        undefined when is_function(Default) -> Default();
+        undefined -> Default;
+        Result -> Result
     end.
 
-restored_after_query({Events, Remaining}, OutputDevice) ->
-    Remaining =:= <<"unread">> andalso
-        lists:member({write, OutputDevice, <<27, "]11;?", 7>>}, Events) andalso
-        restored(Events).
+fake_read(Table) ->
+    case probe_value(Table, probe_input) of
+        <<Byte, Rest/binary>> ->
+            true = ets:insert(Table, {probe_input, Rest}),
+            {ok, <<Byte>>};
+        <<>> -> no_data
+    end.
 
-restored(Events) ->
-    RawOptions = [binary, {encoding, latin1}, {echo, false}],
-    OriginalOptions = [
-        {echo, true},
-        {binary, false},
-        {encoding, unicode},
-        {log, none}
-    ],
-    lists:member({setopts, standard_io, RawOptions}, Events) andalso
-        lists:member(get_terminal_mode, Events) andalso
-        lists:member({set_terminal_raw, saved_mode}, Events) andalso
-        lists:any(
-            fun
-                ({resume_input, fake_reader, _}) -> true;
-                (_) -> false
-            end,
-            Events
-        ) andalso
-        lists:member({setopts, standard_io, OriginalOptions}, Events) andalso
-        lists:last(Events) =:= {restore_terminal_mode, saved_mode}.
+restored() ->
+    probe_value(probe_table(), mode) =:= saved_mode andalso
+        probe_value(probe_table(), reader_paused) =:= false andalso
+        probe_value(probe_table(), input_open) =:= false andalso
+        lists:last(events()) =:= {resume_input, fake_reader}.
 
-remaining_input() ->
-    probe_value(probe_table(), probe_input).
+remaining_input() -> probe_value(probe_table(), probe_input).
 
 reset_probe() ->
-    case erase(probe_table) of
-        undefined -> ok;
-        Table -> ets:delete(Table)
-    end,
-    ok.
+    case erase(probe_table) of undefined -> ok; Table -> ets:delete(Table) end.
 
-set_probe(Key, Value) ->
-    true = ets:insert(probe_table(), {Key, Value}),
-    ok.
-
+set_probe(Key, Value) -> true = ets:insert(probe_table(), {Key, Value}), ok.
 record(Table, Event) ->
     Sequence = ets:update_counter(Table, sequence, 1),
     true = ets:insert(Table, {{event, Sequence}, Event}),
     ok.
-
-events() ->
-    [Event || {{event, _Sequence}, Event} <- ets:tab2list(probe_table())].
-
-probe_table() ->
-    get(probe_table).
-
+events() -> [Event || {{event, _}, Event} <- ets:tab2list(probe_table())].
+probe_table() -> get(probe_table).
 probe_value(Table, Key) ->
-    case ets:lookup(Table, Key) of
-        [{Key, Value}] -> Value;
-        [] -> undefined
-    end.
+    case ets:lookup(Table, Key) of [{Key, Value}] -> Value; [] -> undefined end.
 
 incomplete_env_name_returns_error() ->
     tty_ffi:get_env(<<195>>) =:= {error, nil}.
@@ -597,6 +574,12 @@ pty_check() ->
     ok = file:write_file(filename:join(Dir, "ready"), <<>>),
     await_go(filename:join(Dir, "go"), 500),
     Native = [tty_ffi:stdin_is_tty(), tty_ffi:stdout_is_tty(), tty_ffi:stderr_is_tty()],
+    lists:foreach(fun({Stream, IsTty}) ->
+        case IsTty of
+            false -> {error, nil} = tty_ffi:query_background(Stream, 100);
+            true -> ok
+        end
+    end, lists:zip([stdin, stdout, stderr], Native)),
     Fallback = with_io([{terminal, true}], fun(Dev) ->
         [tty_ffi:tty_option_enabled(Dev, Key, prim_tty)
          || Key <- [stdin, stdout, stderr]]
