@@ -280,11 +280,13 @@ get_terminal_mode(Stream) ->
                 "name=$(ps -o tty= -p \"$1\" 2>/dev/null); set -- $name; name=${1-}; "
                 "case \"$name\" in ''|/*|*..*|*[!A-Za-z0-9/_-]*) exit 1;; esac; "
                 "device=/dev/$name; mode=$(stty -g < \"$device\") || exit 1; "
-                "restore() { stty \"$mode\" < \"$device\" >/dev/null 2>&1; }; "
+                "raw=0; restore() { if [ \"$raw\" = 1 ]; then "
+                "stty \"$mode\" < \"$device\" >/dev/null 2>&1; fi; }; "
                 "trap restore EXIT HUP INT TERM; "
                 "printf 'tty_snapshot %s\\n' \"$device\"; "
                 "IFS= read -r command; "
                 "if [ \"$command\" = raw ]; then "
+                "raw=1; "
                 "stty raw -echo min 0 time 0 < \"$device\" || exit 1; "
                 "printf 'tty_raw\\n'; IFS= read -r command; fi; "
                 "trap - EXIT HUP INT TERM; restore || exit 1; "
@@ -294,14 +296,20 @@ get_terminal_mode(Stream) ->
                 {args, ["-c", Script, "--", os:getpid()]}
             ]),
             Context = #{port => Port},
-            case wait_port_line(Port, snapshot) of
-                {ok, Device} ->
-                    case same_terminal(Device, Stream) of
-                        true -> {ok, Context#{device => Device}};
-                        false ->
-                            _ = restore_terminal_mode(Context),
-                            {error, enotsup}
-                    end;
+            Snapshot = try
+                case wait_port_line(Port, snapshot) of
+                    {ok, Device} ->
+                        case same_terminal(Device, Stream) of
+                            true -> {ok, Context#{device => Device}};
+                            false -> {error, enotsup}
+                        end;
+                    _ -> {error, enotsup}
+                end
+            catch
+                _:_ -> {error, enotsup}
+            end,
+            case Snapshot of
+                {ok, Terminal} -> {ok, Terminal};
                 _ ->
                     _ = restore_terminal_mode(Context),
                     {error, enotsup}
@@ -325,10 +333,13 @@ terminal_identity(Device) ->
     end.
 
 set_terminal_raw(#{port := Port}) ->
-    true = erlang:port_command(Port, <<"raw\n">>),
-    case wait_port_line(Port, raw) of
-        ok -> ok;
-        _ -> {error, raw_mode_failed}
+    case send_helper(Port, <<"raw\n">>) of
+        ok ->
+            case wait_port_line(Port, raw) of
+                ok -> ok;
+                _ -> {error, raw_mode_failed}
+            end;
+        Error -> Error
     end.
 
 restore_terminal_mode(#{port := Port}) ->
@@ -337,13 +348,22 @@ restore_terminal_mode(#{port := Port}) ->
             _ = wait_port_exit(Port),
             {error, helper_stopped};
         _ ->
-            true = erlang:port_command(Port, <<"restore\n">>),
-            Restored = wait_port_line(Port, restored),
+            Restored = case send_helper(Port, <<"restore\n">>) of
+                ok -> wait_port_line(Port, restored);
+                Error -> Error
+            end,
             Exited = wait_port_exit(Port),
             case {Restored, Exited} of
                 {ok, ok} -> ok;
                 _ -> {error, terminal_restore_failed}
             end
+    end.
+
+send_helper(Port, Command) ->
+    try erlang:port_command(Port, Command) of
+        true -> ok
+    catch
+        error:badarg -> {error, helper_stopped}
     end.
 
 wait_port_line(Port, Expected) ->
