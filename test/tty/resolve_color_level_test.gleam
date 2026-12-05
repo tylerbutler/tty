@@ -202,7 +202,7 @@ pub fn ci_yields_basic_test() {
     == Basic
 }
 
-pub fn ci_rule_is_checked_before_default_basic_test() {
+pub fn ci_rule_is_checked_before_default_no_color_test() {
   env_probe.reset()
 
   assert resolve(

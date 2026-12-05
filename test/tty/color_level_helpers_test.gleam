@@ -9,10 +9,10 @@ pub fn at_least_no_color_accepts_anything_test() {
 }
 
 pub fn at_least_basic_rejects_no_color_test() {
-  assert !tty.color_level_at_least(NoColor, Basic)
-  assert tty.color_level_at_least(Basic, Basic)
-  assert tty.color_level_at_least(Ansi256, Basic)
-  assert tty.color_level_at_least(TrueColor, Basic)
+  assert !tty.color_level_at_least(actual: NoColor, at_least: Basic)
+  assert tty.color_level_at_least(actual: Basic, at_least: Basic)
+  assert tty.color_level_at_least(actual: Ansi256, at_least: Basic)
+  assert tty.color_level_at_least(actual: TrueColor, at_least: Basic)
 }
 
 pub fn at_least_ansi256_test() {

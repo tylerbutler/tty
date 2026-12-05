@@ -8,10 +8,14 @@ const probes = [stdinIsTty, stdoutIsTty, stderrIsTty];
 function withProcess(descriptor, check) {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "process");
   try {
-    Object.defineProperty(globalThis, "process", {
-      configurable: true,
-      ...descriptor,
-    });
+    if (descriptor === null) {
+      delete globalThis.process;
+    } else {
+      Object.defineProperty(globalThis, "process", {
+        configurable: true,
+        ...descriptor,
+      });
+    }
     return check();
   } finally {
     if (saved) Object.defineProperty(globalThis, "process", saved);
@@ -25,9 +29,22 @@ function isUnavailable() {
 }
 
 export function degradesWithoutProcess() {
-  return [undefined, null, {}].every(value =>
-    withProcess({ value }, isUnavailable)
+  return withProcess(null, isUnavailable) &&
+    [undefined, null, {}].every(value =>
+      withProcess({ value }, isUnavailable)
+    );
+}
+
+export function withUnavailableProcess(check) {
+  withProcess(null, () => check(false));
+  for (const value of [undefined, null, {}]) {
+    withProcess({ value }, () => check(false));
+  }
+  const ttyStreams = Object.fromEntries(
+    streams.map(name => [name, { isTTY: true }]),
   );
+  withProcess({ value: ttyStreams }, () => check(true));
+  return undefined;
 }
 
 export function streamUsesStrictBoolean() {

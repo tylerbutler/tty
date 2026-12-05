@@ -1,4 +1,13 @@
 @target(javascript)
+import gleam/list
+@target(javascript)
+import tty.{NoColor, Stderr, Stdin, Stdout, Unknown}
+
+@target(javascript)
+@external(javascript, "./noprocess_probe_ffi.mjs", "withUnavailableProcess")
+fn with_unavailable_process(callback: fn(Bool) -> Nil) -> Nil
+
+@target(javascript)
 @external(javascript, "./noprocess_probe_ffi.mjs", "degradesWithoutProcess")
 fn degrades_without_process() -> Bool
 
@@ -20,6 +29,16 @@ fn env_lookup_preserves_string_contract() -> Bool
 @target(javascript)
 pub fn js_ffi_degrades_when_process_absent_test() {
   assert degrades_without_process()
+}
+
+@target(javascript)
+pub fn js_public_detection_degrades_without_process_or_env_test() {
+  use expected_tty <- with_unavailable_process
+  list.each([Stdin, Stdout, Stderr], fn(stream) {
+    assert tty.is_tty(stream) == expected_tty
+    assert tty.detect_color_level(stream) == NoColor
+    assert tty.detect_background(stream) == Unknown
+  })
 }
 
 @target(javascript)
