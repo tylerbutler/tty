@@ -10,12 +10,9 @@
 //// independently of stream TTY status, and returns `Unknown` without a clear
 //// signal. It does not query the terminal; active querying is a separate opt-in.
 
-@target(javascript)
 import gleam/dynamic.{type Dynamic}
-@target(javascript)
 import gleam/dynamic/decode
 import gleam/int
-@target(javascript)
 import gleam/option.{None, Some}
 import gleam/order
 import tty/background_rank
@@ -298,14 +295,7 @@ fn stderr_is_tty() -> Bool
 @external(javascript, "./tty_ffi.mjs", "getEnv")
 fn get_env(name: String) -> Result(String, Nil)
 
-@target(erlang)
 @external(erlang, "tty_ffi", "query_background")
-fn query_background_response(
-  stream: Stream,
-  timeout_ms: Int,
-) -> Result(String, Nil)
-
-@target(javascript)
 fn query_background_response(
   stream: Stream,
   timeout_ms: Int,
@@ -327,6 +317,5 @@ fn query_background_response(
   }
 }
 
-@target(javascript)
 @external(javascript, "./tty_ffi.mjs", "queryOsc11")
 fn query_background_javascript(stream_name: String, timeout_ms: Int) -> Dynamic

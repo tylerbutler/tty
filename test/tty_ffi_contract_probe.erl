@@ -280,9 +280,10 @@ pty_query_succeeds(Mode, Case, QueryKind, Platform, Script, Erl, Ebin, ProbeEbin
     Eval = "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(" ++
         atom_to_list(Case) ++ "," ++ atom_to_list(QueryKind) ++
         "), io:format(\"PTY_RESULT=~p~n\",[Result]), halt().",
+    StdlibEbin = filename:dirname(code:which('gleam@bool')),
     ErlArgs = case Mode of
-        noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, "-eval", Eval];
-        interactive -> ["-pa", Ebin, ProbeEbin]
+        noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, StdlibEbin, "-eval", Eval];
+        interactive -> ["-pa", Ebin, ProbeEbin, StdlibEbin]
     end,
     Args = ["+S", "2:2", "+SDcpu", "1", "+SDio", "1" | ErlArgs],
     Port = open_port({spawn_executable, Script}, [

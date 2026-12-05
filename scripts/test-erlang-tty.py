@@ -43,6 +43,7 @@ def run_case(beam_dir, attached, redirect, outer_deadline):
         command = [
             "erl", "+S", "2:2", "+SDcpu", "1", "+SDio", "1",
             "-noshell", "-pa", str(beam_dir),
+            str(ROOT / "build/dev/erlang/gleam_stdlib/ebin"),
             "-eval", "tty_ffi_contract_probe:pty_check(), halt().",
         ]
         process = subprocess.Popen(
