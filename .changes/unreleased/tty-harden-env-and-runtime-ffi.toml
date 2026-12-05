@@ -1,3 +1,0 @@
-package = "tty"
-kind = "Fixed"
-body = "Return unset for malformed or invalid Erlang environment lookups, and safely handle unavailable JavaScript runtime access while requiring true TTY flags."

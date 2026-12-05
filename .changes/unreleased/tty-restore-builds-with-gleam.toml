@@ -1,3 +1,0 @@
-package = "tty"
-kind = "Fixed"
-body = "Restore builds with gleam_stdlib 0.40.0 and 0.41.0 and bound OSC 11 parsing to byte-exact ASCII responses, rejecting malformed Unicode consistently on Erlang and JavaScript."

@@ -1,3 +1,0 @@
-package = "tty"
-kind = "Fixed"
-body = "Reject malformed COLORFGBG field counts, empty foregrounds, and signed or non-ASCII background indices while preserving valid two- and three-field forms."
