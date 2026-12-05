@@ -57,9 +57,11 @@ jobs:
         run: gleam build --target erlang --warnings-as-errors
 
       - name: Run tests
+        timeout-minutes: 3
         run: gleam test --target erlang
 
       - name: Check real PTY stream detection
+        if: ${{ !cancelled() }}
         timeout-minutes: 3
         run: timeout 120s python3 scripts/test-erlang-tty.py
 

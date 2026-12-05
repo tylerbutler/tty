@@ -31,10 +31,13 @@ invalid_env_value_returns_error() ->
     tty_ffi:env_value_to_result([16#D800]) =:= {error, nil}.
 
 osc_non_tty_has_no_side_effects() ->
-    reset_probe(),
-    Ops = fake_ops([{stdout, false}], []),
-    Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
-    Result =:= {error, nil} andalso events() =:= [{getopts, standard_io}].
+    lists:all(fun(Stream) ->
+        reset_probe(),
+        Options = lists:keystore(Stream, 1, terminal_options(), {Stream, false}),
+        Ops = fake_ops(Options, []),
+        Result = tty_ffi:query_background_with_ops(Stream, 100, Ops),
+        Result =:= {error, nil} andalso events() =:= [{getopts, standard_io}]
+    end, [stdin, stdout, stderr]).
 
 osc_stream_fallback() ->
     lists:all(fun({Options, ProbeResult, ShouldProbe, ExpectedResult}) ->
@@ -129,8 +132,8 @@ failure_restores(Key, Value) ->
     Result =:= {error, nil} andalso restored(events()).
 
 osc_whole_call_timeout_is_bounded() ->
-    lists:all(
-        fun blocked_op_is_bounded/1,
+    Results = [
+        blocked_op_is_bounded(Operation) || Operation <-
         [
             {getopts, fun(_Device) -> timer:sleep(250), terminal_options() end},
             {get_terminal_mode, fun(_QueryProcess) ->
@@ -140,7 +143,8 @@ osc_whole_call_timeout_is_bounded() ->
             {close_input, fun(_Input, _Timeout) -> timer:sleep(250), ok end},
             {restore_terminal_mode, fun(_Mode) -> timer:sleep(250), ok end}
         ]
-    ).
+    ],
+    lists:all(fun(Result) -> Result end, Results).
 
 blocked_op_is_bounded({Key, BlockingFun}) ->
     reset_probe(),
