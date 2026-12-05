@@ -1,7 +1,4 @@
 @target(erlang)
-import startest/expect
-
-@target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "invalid_env_name_returns_error")
 fn invalid_env_name_returns_error() -> Bool
 
@@ -34,51 +31,88 @@ fn osc_whole_call_timeout_is_bounded() -> Bool
 fn osc_real_tty_handles_bare_reply() -> Bool
 
 @target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "incomplete_env_name_returns_error")
+fn incomplete_env_name_returns_error() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "incomplete_env_value_returns_error")
+fn incomplete_env_value_returns_error() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "forbidden_env_names_return_error")
+fn forbidden_env_names_return_error() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "tty_options_and_fallback")
+fn tty_options_and_fallback() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "tty_failures_return_false")
+fn tty_failures_return_false() -> Bool
+
+@target(erlang)
+pub fn tty_options_and_fallback_test() {
+  assert tty_options_and_fallback()
+}
+
+@target(erlang)
+pub fn tty_failures_return_false_test() {
+  assert tty_failures_return_false()
+}
+
+@target(erlang)
 pub fn invalid_env_name_returns_error_test() {
-  invalid_env_name_returns_error()
-  |> expect.to_be_true
+  assert invalid_env_name_returns_error()
 }
 
 @target(erlang)
 pub fn invalid_env_value_returns_error_test() {
-  invalid_env_value_returns_error()
-  |> expect.to_be_true
+  assert invalid_env_value_returns_error()
+}
+
+@target(erlang)
+pub fn incomplete_env_name_returns_error_test() {
+  assert incomplete_env_name_returns_error()
+}
+
+@target(erlang)
+pub fn incomplete_env_value_returns_error_test() {
+  assert incomplete_env_value_returns_error()
+}
+
+@target(erlang)
+pub fn forbidden_env_names_return_error_test() {
+  assert forbidden_env_names_return_error()
 }
 
 @target(erlang)
 pub fn osc_non_tty_has_no_side_effects_test() {
-  osc_non_tty_has_no_side_effects()
-  |> expect.to_be_true
+  assert osc_non_tty_has_no_side_effects()
 }
 
 @target(erlang)
 pub fn osc_success_restores_and_stops_at_terminator_test() {
-  osc_success_restores_and_stops_at_terminator()
-  |> expect.to_be_true
+  assert osc_success_restores_and_stops_at_terminator()
 }
 
 @target(erlang)
 pub fn osc_timeout_is_bounded_and_restores_test() {
-  osc_timeout_is_bounded_and_restores()
-  |> expect.to_be_true
+  assert osc_timeout_is_bounded_and_restores()
 }
 
 @target(erlang)
 pub fn osc_failures_and_exception_restore_test() {
-  osc_failures_and_exception_restore()
-  |> expect.to_be_true
+  assert osc_failures_and_exception_restore()
 }
 
 @target(erlang)
 pub fn osc_whole_call_timeout_is_bounded_test() {
-  osc_whole_call_timeout_is_bounded()
-  |> expect.to_be_true
+  assert osc_whole_call_timeout_is_bounded()
 }
 
 @target(erlang)
 pub fn osc_real_tty_handles_bare_reply_test() {
-  osc_real_tty_handles_bare_reply()
-  |> expect.to_be_true
+  assert osc_real_tty_handles_bare_reply()
 }
 
 @target(javascript)

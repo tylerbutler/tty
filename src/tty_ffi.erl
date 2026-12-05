@@ -7,7 +7,7 @@
     query_background/2
 ]).
 %% Exported for contract testing only; not used from Gleam.
--export([env_value_to_result/1, query_background_with_ops/3]).
+-export([env_value_to_result/1, tty_option_enabled/3, query_background_with_ops/3]).
 
 -define(OSC_11_QUERY, <<27, "]11;?", 7>>).
 -define(MAX_QUERY_TIMEOUT_MS, 100).
@@ -19,20 +19,34 @@ stdin_is_tty()  -> tty_option_enabled(standard_io, stdin).
 stdout_is_tty() -> tty_option_enabled(standard_io, stdout).
 stderr_is_tty() -> tty_option_enabled(standard_io, stderr).
 
-%% io:getopts/1 is available on OTP 26+. On OTP 26+ the standard_io device
-%% reports per-stream TTY status via the stdin/stdout/stderr keys; the
-%% standard_error device does NOT carry those keys, so all three queries
-%% target standard_io. Any failure to read options (missing function on older
-%% OTP, badarg, a closed/terminated I/O server at shutdown, etc.) falls back to
-%% false so Gleam's Bool result is total. The catch-all is deliberate: the
-%% public contract is "returns false when TTY status cannot be determined", so
-%% no exception class should ever escape this function.
+%% OTP 27+ reports per-stream keys on standard_io, not standard_error.
+%% OTP 26 lacks those keys, but exports prim_tty:isatty/1 for the three OS
+%% streams. That internal API is capability-tested, never assumed available.
+%% Do not use the aggregate terminal option: streams can be redirected
+%% independently. Any failed I/O query or probe returns false, including
+%% exceptions during shutdown; only absent keys permit the fallback.
 tty_option_enabled(Dev, Key) ->
-    try io:getopts(Dev) of
-        Opts when is_list(Opts) ->
-            option_enabled(Opts, Key);
-        _ ->
-            false
+    tty_option_enabled(Dev, Key, prim_tty).
+
+tty_option_enabled(Dev, Key, Probe) ->
+    try
+        case io:getopts(Dev) of
+            Opts when is_list(Opts) ->
+                case proplists:lookup(Key, Opts) of
+                    {Key, Value} ->
+                        Value =:= true;
+                    none ->
+                        case code:ensure_loaded(Probe) of
+                            {module, Probe} ->
+                                erlang:function_exported(Probe, isatty, 1)
+                                    andalso Probe:isatty(Key) =:= true;
+                            _ ->
+                                false
+                        end
+                end;
+            _ ->
+                false
+        end
     catch
         _:_ ->
             false
@@ -528,16 +542,22 @@ call_tty_input(Input, Request, TimeoutMs) ->
 get_env(Name) when is_binary(Name) ->
     case unicode:characters_to_list(Name) of
         EnvName when is_list(EnvName) ->
-            case os:getenv(EnvName) of
+            EnvValue = try os:getenv(EnvName)
+                       catch error:badarg -> false
+                       end,
+            case EnvValue of
                 false -> {error, nil};
                 Value -> env_value_to_result(Value)
             end;
         {error, _, _} ->
+            {error, nil};
+        {incomplete, _, _} ->
             {error, nil}
     end.
 
 env_value_to_result(Value) ->
     case unicode:characters_to_binary(Value) of
         EnvValue when is_binary(EnvValue) -> {ok, EnvValue};
-        {error, _, _} -> {error, nil}
+        {error, _, _} -> {error, nil};
+        {incomplete, _, _} -> {error, nil}
     end.

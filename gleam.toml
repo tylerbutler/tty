@@ -1,5 +1,5 @@
 name = "tty"
-version = "1.1.1"
+version = "1.2.0"
 description = "TTY and ANSI color-support detection for Gleam (Erlang + JavaScript)"
 licences = ["MIT", "Apache-2.0"]
 repository = { type = "github", user = "tylerbutler", repo = "tty" }
@@ -7,18 +7,10 @@ links = [{ title = "NO_COLOR spec", href = "https://no-color.org" }]
 gleam = ">= 1.11.0"
 
 internal_modules = [
+  "tty/background_rank",
   "tty/resolve_background",
   "tty/resolve_color_level",
-  "tty_test",
-  "tty/color_level_helpers_test",
-  "tty/env_mutate",
-  "tty/env_probe",
-  "tty/ffi_contract_test",
-  "tty/ffi_env_test",
-  "tty/noprocess_test",
-  "tty/resolve_background_test",
-  "tty/resolve_color_level_test",
-  "tty/smoke_test",
+  "tty/resolve_query_background",
 ]
 
 [javascript]
@@ -28,21 +20,48 @@ typescript_declarations = true
 gleam_stdlib = ">= 0.40.0 and < 2.0.0"
 
 [dev-dependencies]
-startest = ">= 0.6.0 and < 1.0.0"
-glinter = ">= 2.19.0 and < 3.0.0"
+unitest = ">= 1.6.1 and < 2.0.0"
+glinter = ">= 2.19.2 and < 3.0.0"
 
 [tools.licence_audit]
 allow = ["Apache-2.0", "MIT"]
 deny = []
 
+[tools.trellis]
+
+[tools.trellis.publish]
+exact_tag_format = "v{version}"
+
+[tools.trellis.publish.lifecycle]
+default = "hex"
+
+[tools.trellis.release]
+resume = true
+auto_pre = true
+skip_unchanged = true
+
+[tools.trellis.changelog]
+header_format = "# Changelog\n\nAll notable changes to this project will be documented in this file.\n\nThe format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\nand this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)."
+strictness = "warn"
+kinds = [
+  { label = "Added", bump = "minor" },
+  { label = "Fixed", bump = "patch" },
+  { label = "Performance", bump = "patch" },
+  { label = "Changed", bump = "patch" },
+  { label = "MajorRelease", bump = "major" },
+  { label = "Reverted", bump = "patch" },
+  { label = "Dependencies", bump = "patch" },
+  { label = "Security", bump = "patch" },
+]
+
 [tools.glinter]
 include = ["src/", "test/"]
 
-# Test files are exercised by startest, which discovers `*_test` functions by
-# reflection — so they're never imported (unused_exports) and conventionally
-# omit the `-> Nil` return annotation. The exhaustiveness guards in the smoke
-# tests intentionally use single-branch cases and a panic on the impossible
-# branch. None of these are actionable in test code.
+# Test files are exercised by Unitest, which discovers public `*_test` functions
+# from source — so they're never imported (unused_exports) and conventionally
+# omit the `-> Nil` return annotation. Smoke tests intentionally use exhaustive
+# single-branch cases; resolver helpers panic on impossible ranks.
+# None of these are actionable in test code.
 [tools.glinter.ignore]
 "test/**/*.gleam" = [
   "unused_exports",
@@ -52,10 +71,6 @@ include = ["src/", "test/"]
   # Test helpers (e.g. env_mutate.set) take positional args by convention.
   "label_possible",
 ]
-# Env lookups return Result(String, Nil): an absent var (Error(Nil)) carries no
-# information to propagate — it is a normal fallback branch, not a failure.
-"src/tty/resolve_color_level.gleam" = ["thrown_away_error"]
-"src/tty/resolve_background.gleam" = ["thrown_away_error"]
 # color_level_compare(a, b) mirrors the stdlib int.compare / Order convention;
 # the frozen 1.x API uses positional a/b. (color_level_at_least already labels.)
 "src/tty.gleam" = ["label_possible"]
