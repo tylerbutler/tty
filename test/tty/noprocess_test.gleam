@@ -8,6 +8,10 @@ import tty.{NoColor, Stderr, Stdin, Stdout, Unknown}
 fn with_unavailable_process(callback: fn(Bool) -> Nil) -> Nil
 
 @target(javascript)
+@external(javascript, "./noprocess_probe_ffi.mjs", "withNonTtyProcess")
+fn with_non_tty_process(callback: fn() -> Nil) -> Nil
+
+@target(javascript)
 @external(javascript, "./noprocess_probe_ffi.mjs", "degradesWithoutProcess")
 fn degrades_without_process() -> Bool
 
@@ -37,6 +41,15 @@ pub fn js_public_detection_degrades_without_process_or_env_test() {
     assert tty.is_tty(stream) == expected_tty
     assert tty.detect_color_level(stream) == NoColor
     assert tty.detect_background(stream) == Unknown
+    assert tty.query_background(stream) == Unknown
+  })
+}
+
+@target(javascript)
+pub fn js_public_query_skips_transport_for_non_tty_test() {
+  use <- with_non_tty_process
+  list.each([Stdin, Stdout, Stderr], fn(stream) {
+    assert tty.query_background(stream) == Unknown
   })
 }
 

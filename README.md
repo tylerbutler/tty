@@ -102,6 +102,45 @@ case detect_background(Stdout) {
 
 ## Public API guidance
 
+### Opt-in background queries
+
+`query_background(stream)` sends OSC 11 and classifies the terminal's RGB
+response as `Light` or `Dark`. Unlike `detect_background`, it performs terminal
+I/O: it writes to the selected stream and temporarily reads input in raw mode.
+Use it only while input is **exclusive and idle**, not alongside a prompt or
+another reader. Bytes after a response terminator remain unread. JavaScript
+returns ordinary prefix input to its input buffer; Erlang may consume it.
+Arbitrary interleaved typing and late replies are **not** guaranteed lossless.
+
+Response acquisition is bounded to **100 ms after the synchronous query write
+completes**. Setup, writing, and confirmed cleanup are outside that budget, so
+total call time can exceed 100 ms. The transport retains ownership until
+cleanup is confirmed. Ordinary unsupported configurations, timeouts, and
+malformed responses return `Unknown`; non-TTY streams return it immediately,
+without querying. A permanent JavaScript cleanup failure instead throws an
+explicit error and retains a poisoned lease that disables further queries.
+It is not hidden as a safe `Unknown`.
+
+```gleam
+import tty.{Dark, Light, Stdout, Unknown, query_background}
+
+case query_background(Stdout) {
+  Light -> render_for_light_background()
+  Dark -> render_for_dark_background()
+  Unknown -> render_default_theme()
+}
+```
+
+The active query is qualified on **Linux**, with OTP 26-28 and Node 20+
+(including 20.0.0 and 20.15.0). macOS and FreeBSD are capability-gated but
+unqualified; other platforms are unsupported. It requires a foreground
+controlling terminal shared by stdin and the selected stream, safe native
+raw-mode access, and available `ps`/`stty` facilities. Missing capabilities
+return `Unknown` before terminal mutation. Prefer `detect_background` when
+environment-only detection is sufficient; its behavior is unchanged.
+
+### Stable surface
+
 For 1.x, this module intentionally exposes a small stable surface:
 
 - `is_tty`
@@ -109,6 +148,7 @@ For 1.x, this module intentionally exposes a small stable surface:
 - `color_level_at_least`
 - `color_level_compare`
 - `detect_background`
+- `query_background`
 - `Stream`
 - `ColorLevel`
 - `Background`
@@ -120,10 +160,8 @@ numeric rank; the integer mapping is an internal implementation detail.
 
 `Background` is likewise closed for 1.x (`Light`, `Dark`, `Unknown`).
 
-Version 1.2.0 includes an internal OSC 11 response parser, not a public
-`query_background` function or terminal-query transport.
-`detect_background` remains environment-only; terminal querying is not yet
-part of the public API.
+`detect_background` remains environment-only. Terminal querying is available
+only through the explicit `query_background` API.
 
 You can also gate behavior on the detected level without matching every
 variant:
@@ -167,6 +205,7 @@ contexts), this library degrades safely:
 - env vars are treated as unset
 - `detect_color_level(_)` resolves to `NoColor`
 - `detect_background(_)` resolves to `Unknown`
+- `query_background(_)` resolves to `Unknown` without loading native modules
 
 If `process` provides streams but no `process.env`, environment variables
 are still treated as unset, but stream status is independent. For example,

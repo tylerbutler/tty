@@ -10,7 +10,7 @@
          osc_response_deadline_and_operation_ordering/0,
          osc_blocked_cleanup_restores_before_return/0,
          osc_caller_exit_keeps_cleanup_owned/0,
-         osc_real_tty_handles_bare_reply/0, pty_bare_reply_preserves_mode/1]).
+         osc_real_tty_handles_bare_reply/0, pty_bare_reply_preserves_mode/2]).
 
 -define(OSC_11_QUERY, <<27, "]11;?", 7>>).
 -define(OSC_11_RESPONSE, <<27, "]11;rgb:ffff/0000/0000", 7>>).
@@ -266,21 +266,24 @@ osc_real_tty_handles_bare_reply() ->
             Ebin = filename:dirname(code:which(tty_ffi)),
             ProbeEbin = filename:dirname(code:which(?MODULE)),
             Results = [
-                pty_query_succeeds(Mode, Case, Platform, Script, Erl, Ebin, ProbeEbin)
-                || Mode <- [noshell, interactive], Case <- [bel, st, timeout, malformed]
+                pty_query_succeeds(Mode, Case, QueryKind, Platform, Script, Erl, Ebin, ProbeEbin)
+                || Mode <- [noshell, interactive], Case <- [bel, st, light, timeout, malformed],
+                   QueryKind <- [transport, public]
             ],
             lists:all(fun(Result) -> Result end, Results);
         {{unix, _}, _, _} -> false;
         _ -> true
     end.
 
-pty_query_succeeds(Mode, Case, Platform, Script, Erl, Ebin, ProbeEbin) ->
-    io:format("PTY case: ~p/~p~n", [Mode, Case]),
+pty_query_succeeds(Mode, Case, QueryKind, Platform, Script, Erl, Ebin, ProbeEbin) ->
+    io:format("PTY case: ~p/~p/~p~n", [Mode, Case, QueryKind]),
     Eval = "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(" ++
-        atom_to_list(Case) ++ "), io:format(\"PTY_RESULT=~p~n\",[Result]), halt().",
+        atom_to_list(Case) ++ "," ++ atom_to_list(QueryKind) ++
+        "), io:format(\"PTY_RESULT=~p~n\",[Result]), halt().",
+    StdlibEbin = filename:dirname(code:which('gleam@bool')),
     ErlArgs = case Mode of
-        noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, "-eval", Eval];
-        interactive -> ["-pa", Ebin, ProbeEbin]
+        noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, StdlibEbin, "-eval", Eval];
+        interactive -> ["-pa", Ebin, ProbeEbin, StdlibEbin]
     end,
     Args = ["+S", "2:2", "+SDcpu", "1", "+SDio", "1" | ErlArgs],
     Port = open_port({spawn_executable, Script}, [
@@ -327,9 +330,10 @@ complete_pty_query(Port, Case) ->
 
 pty_response(bel) -> ?OSC_11_RESPONSE;
 pty_response(st) -> <<27, "]11;rgb:ffff/0000/0000", 27, $\\>>;
+pty_response(light) -> <<27, "]11;rgb:ff/ff/ff", 7>>;
 pty_response(malformed) -> <<"malformed", 7>>.
 
-pty_bare_reply_preserves_mode(Case) ->
+pty_bare_reply_preserves_mode(Case, QueryKind) ->
     TtyName = string:trim(os:cmd("ps -o tty= -p " ++ os:getpid() ++ " 2>/dev/null")),
     true = valid_pty_name(TtyName),
     Device = filename:join("/dev", TtyName),
@@ -338,14 +342,24 @@ pty_bare_reply_preserves_mode(Case) ->
     ReaderBefore = whereis(user_drv_reader),
     PortsBefore = lists:sort(erlang:ports()),
     MailBefore = element(2, erlang:process_info(self(), messages)),
-    Stream = case Case of st -> stderr; timeout -> stdin; _ -> stdout end,
-    Result = tty_ffi:query_background(Stream, 100),
+    Stream = case Case of st -> stderr; light -> stdin; timeout -> stdin; _ -> stdout end,
+    Result = case QueryKind of
+        transport -> tty_ffi:query_background(Stream, 100);
+        public -> tty:query_background(Stream)
+    end,
     MailAfter = element(2, erlang:process_info(self(), messages)),
     PortsAfter = lists:sort(erlang:ports()),
     After = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
     OptionsAfter = io:getopts(),
     ReaderAfter = whereis(user_drv_reader),
-    Expected = case Case of timeout -> {error, nil}; _ -> {ok, pty_response(Case)} end,
+    Expected = case {QueryKind, Case} of
+        {public, bel} -> dark;
+        {public, st} -> dark;
+        {public, light} -> light;
+        {public, _} -> unknown;
+        {transport, timeout} -> {error, nil};
+        {transport, _} -> {ok, pty_response(Case)}
+    end,
     io:format("PTY_QUERY_DONE result=~w mode_restored=~w opts_restored=~w "
               "reader_preserved=~w ports_preserved=~w mailbox_preserved=~w~n",
         [Result, Before =:= After, OptionsBefore =:= OptionsAfter,

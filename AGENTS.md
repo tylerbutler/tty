@@ -32,10 +32,10 @@ Run one test or reproduce an order:
 
 ## High-level architecture
 
-- `src/tty.gleam` is the public API surface (`Stream`, `ColorLevel`, `Background`, `is_tty`, `detect_color_level`, `detect_background`, and color comparison helpers). Rank converters are private.
+- `src/tty.gleam` is the public API surface (`Stream`, `ColorLevel`, `Background`, `is_tty`, `detect_color_level`, `detect_background`, `query_background`, and color comparison helpers). Rank converters are private.
 - `src/tty/resolve_color_level.gleam` contains the pure color-resolution decision logic. It takes a lazy `is_tty` callback + an env lookup function and returns an internal rank (`0..3`) that `src/tty.gleam` maps to `ColorLevel`. Environment overrides skip TTY probing.
 - `src/tty/resolve_background.gleam` resolves the environment-wide `COLORFGBG` signal without a TTY gate. `src/tty/background_rank.gleam` shares internal background ranks (`0..2`) and decoding.
-- `src/tty/resolve_query_background.gleam` is the internal OSC 11 response parser/resolver, tested with an injected query callback. Version 1.2.0 does not expose `query_background` or a terminal-query transport; `detect_background` remains environment-only.
+- `src/tty/resolve_query_background.gleam` is the internal OSC 11 response parser/resolver, tested with an injected query callback. The opt-in public `query_background` API uses the FFI transports and retains their cleanup guarantees; `detect_background` remains environment-only. The 100 ms budget starts after the query write and bounds only response acquisition, not setup or confirmed cleanup.
 - Platform-specific runtime probing is isolated in FFI:
   - Erlang: `src/tty_ffi.erl`
   - JavaScript: `src/tty_ffi.mjs`

@@ -3,17 +3,24 @@
 //// This module answers three questions a CLI program asks at startup:
 //// 1. Is this `Stream` connected to a terminal? (`is_tty`)
 //// 2. What `ColorLevel` does it support? (`detect_color_level`)
-//// 3. Is the terminal `Background` light or dark? (`detect_background`)
+//// 3. Is the terminal `Background` light or dark? (`detect_background` or the
+////    opt-in `query_background`)
 ////
 //// Background detection reads the environment-wide `COLORFGBG` signal,
 //// independently of stream TTY status, and returns `Unknown` without a clear
-//// signal. It does not query the terminal.
+//// signal. It does not query the terminal; active querying is a separate opt-in.
 
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/int
+import gleam/option.{None, Some}
 import gleam/order
 import tty/background_rank
 import tty/resolve_background as background_resolver
 import tty/resolve_color_level as resolver
+import tty/resolve_query_background as query_background_resolver
+
+const background_query_timeout_ms = 100
 
 /// The standard I/O streams of the running process.
 /// This variant set is intentionally stable for 1.x.
@@ -230,6 +237,48 @@ pub fn detect_background(_stream: Stream) -> Background {
   background
 }
 
+/// Actively queries a terminal for its background color using OSC 11.
+///
+/// Unlike environment-only `detect_background`, this is impure and opt-in.
+/// It writes to the selected stream and temporarily reads terminal input in
+/// raw mode. Use only with exclusive, idle input. Bytes after the response
+/// terminator remain unread. JavaScript returns ordinary prefix input to its
+/// buffer; Erlang may consume it. Arbitrary interleaving and late replies
+/// are not guaranteed lossless.
+///
+/// Response acquisition is bounded to 100 ms after the synchronous query write
+/// completes. Setup, writing, and confirmed cleanup are outside that budget,
+/// so total call time can exceed 100 ms. Ownership is retained until cleanup
+/// is confirmed. A permanent JavaScript cleanup failure throws an explicit
+/// error and disables further queries, rather than returning a safe `Unknown`.
+///
+/// Returns `Unknown` immediately for non-TTY streams, and for ordinary
+/// unsupported configurations, timeouts, or malformed responses. The transport
+/// is qualified on Linux with OTP 26-28 and Node 20+. macOS and FreeBSD are
+/// capability-gated but unqualified; other hosts are unsupported. Both input
+/// and the selected stream must share a foreground controlling terminal.
+///
+/// ```gleam
+/// case tty.query_background(Stdout) {
+///   Light -> render_for_light_background()
+///   Dark -> render_for_dark_background()
+///   Unknown -> render_default_theme()
+/// }
+/// ```
+pub fn query_background(stream: Stream) -> Background {
+  let rank =
+    query_background_resolver.resolve_query_background(
+      is_tty: is_tty(stream),
+      query: fn() {
+        query_background_response(stream, background_query_timeout_ms)
+      },
+    )
+  // nolint: assert_ok_pattern -- internal 0..2 invariant guard; public fn returns Background by design
+  let assert Ok(background) = background_from_rank(rank)
+    as "resolve_query_background must return a rank in 0..2"
+  background
+}
+
 @external(erlang, "tty_ffi", "stdin_is_tty")
 @external(javascript, "./tty_ffi.mjs", "stdinIsTty")
 fn stdin_is_tty() -> Bool
@@ -245,3 +294,28 @@ fn stderr_is_tty() -> Bool
 @external(erlang, "tty_ffi", "get_env")
 @external(javascript, "./tty_ffi.mjs", "getEnv")
 fn get_env(name: String) -> Result(String, Nil)
+
+@external(erlang, "tty_ffi", "query_background")
+fn query_background_response(
+  stream: Stream,
+  timeout_ms: Int,
+) -> Result(String, Nil) {
+  let stream_name = case stream {
+    Stdin -> "stdin"
+    Stdout -> "stdout"
+    Stderr -> "stderr"
+  }
+
+  case
+    decode.run(
+      query_background_javascript(stream_name, timeout_ms),
+      decode.optional(decode.string),
+    )
+  {
+    Ok(Some(response)) -> Ok(response)
+    Ok(None) | Error(_) -> Error(Nil)
+  }
+}
+
+@external(javascript, "./tty_ffi.mjs", "queryOsc11")
+fn query_background_javascript(stream_name: String, timeout_ms: Int) -> Dynamic

@@ -25,7 +25,7 @@ PROBE = r"""
 import fs from "node:fs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-const [url, directory, scenario, stream, initialRaw] = process.argv.slice(1);
+const [url, directory, scenario, stream, initialRaw, publicApi] = process.argv.slice(1);
 const wait = new Int32Array(new SharedArrayBuffer(4));
 const input = process.stdin;
 // Node lazily creates its own output handle; exclude that from owned-FD leaks.
@@ -43,6 +43,8 @@ const before = {
 fs.writeFileSync(directory + "/ready", "");
 while (!fs.existsSync(directory + "/go")) Atomics.wait(wait, 0, 0, 2);
 const ffi = await import(url);
+const tty = publicApi === "true" ? await import(new URL("./tty.mjs", url)) : undefined;
+const selectedStream = tty && { stdin: new tty.Stdin(), stdout: new tty.Stdout(), stderr: new tty.Stderr() }[stream];
 let first = true;
 const nativeRaw = input.setRawMode;
 if (scenario === "raw-failure" || scenario === "restore-failure") {
@@ -95,7 +97,15 @@ const start = performance.now();
 let result;
 let error;
 try {
-  result = ffi.queryOsc11(scenario === "invalid" ? "unknown" : stream, 100);
+  if (tty) {
+    const background = tty.query_background(selectedStream);
+    if (background instanceof tty.Light) result = "light";
+    else if (background instanceof tty.Dark) result = "dark";
+    else if (background instanceof tty.Unknown) result = "unknown";
+    else throw Error("Invalid public Background");
+  } else {
+    result = ffi.queryOsc11(scenario === "invalid" ? "unknown" : stream, 100);
+  }
 } catch (failure) {
   error = failure.message;
 }
@@ -159,7 +169,7 @@ console.log("Processless isolated module graph: Node " + process.versions.node);
 """
 
 
-def run_case(directory, scenario, stream, initial_raw, deadline):
+def run_case(directory, scenario, stream, initial_raw, deadline, public_api=False):
     with contextlib.ExitStack() as stack:
         case = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=directory)))
         master, slave = pty.openpty()
@@ -181,7 +191,8 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
 
         process = subprocess.Popen(
             ["node", "--input-type=module", "--eval", PROBE, FFI.as_uri(),
-             str(case), scenario, stream, str(initial_raw).lower()],
+             str(case), scenario, stream, str(initial_raw).lower(),
+             str(public_api).lower()],
             stdin=descriptors[0], stdout=descriptors[1], stderr=descriptors[2],
             cwd=ROOT, preexec_fn=attach,
         )
@@ -215,6 +226,7 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
                     if scenario not in ["timeout", "read-failure"]:
                         payload = {
                             "st": RESPONSE + b"\x1b\\",
+                            "dark": b"\x1b]11;rgb:00/00/00\x07",
                             "malformed": b"\x1b]11;bogus\x07",
                             "ordinary-input": b"x",
                             "trailing-input": RESPONSE + b"\x07tail\n",
@@ -237,7 +249,17 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
             assert report["before"] == report["after"], f"Leaked Node state: {scenario}: {report}"
             success = scenario in ["bel", "st", "blocked-cleanup", "trailing-input"]
             expected = (RESPONSE + (b"\x1b\\" if scenario == "st" else b"\x07")).decode()
-            if success:
+            if public_api:
+                expected_background = {
+                    "bel": "light", "st": "light", "dark": "dark",
+                    "permanent-restore": None,
+                }.get(scenario, "unknown")
+                assert report["result"] == expected_background, report
+                if scenario in ["bel", "st", "dark"]:
+                    assert written_at is not None and sent, "Public query did not read a delayed reply"
+                if scenario == "non-tty":
+                    assert written_at is None, "Non-TTY public query wrote to terminal"
+            elif success:
                 assert written_at is not None and sent, "Response did not follow a real query write"
                 assert report["result"] == expected, report
             elif scenario == "malformed":
@@ -256,7 +278,8 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
             if scenario == "blocked-cleanup":
                 assert report["elapsed"] >= 200, report
             print(
-                f"Node {report['node']}: {scenario}/{stream}/raw={initial_raw}: "
+                f"Node {report['node']}: {'public' if public_api else 'transport'} "
+                f"{scenario}/{stream}/raw={initial_raw}: "
                 f"exact mode, idle reader and descriptors preserved",
                 flush=True,
             )
@@ -293,6 +316,12 @@ def main():
             run_case(directory, scenario, "stdout", False, deadline)
         for stream in ["stdin", "stdout", "stderr"]:
             run_case(directory, "non-tty", stream, False, deadline)
+        for scenario in ["bel", "dark", "st", "malformed", "timeout", "permanent-restore"]:
+            run_case(directory, scenario, "stdout", False, deadline, public_api=True)
+        for stream in ["stdin", "stderr"]:
+            run_case(directory, "st", stream, False, deadline, public_api=True)
+        for stream in ["stdin", "stdout", "stderr"]:
+            run_case(directory, "non-tty", stream, False, deadline, public_api=True)
 
 
 def terminate(_signum, _frame):

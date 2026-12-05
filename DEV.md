@@ -68,8 +68,8 @@ independent file/pipe redirection for all three streams, including the OTP 26
 fallback. Each child VM has a readiness handshake, a 15-second deadline, and
 cleanup on failure. CI runs this check on OTP 26, 27, and 28.
 
-The internal Erlang OSC transport is not a public Gleam API. On supported
-Unix OTP 26-28 terminals it pauses the native reader, verifies that stdin and
+The public `query_background` API uses the internal Erlang OSC transport. On
+supported Unix OTP 26-28 terminals it pauses the native reader, verifies that stdin and
 the selected stream share the controlling terminal, and uses nonblocking raw
 reads without changing Erlang I/O options. Unsupported configurations return
 `{error, nil}` before terminal mutation.
@@ -89,8 +89,9 @@ mailboxes. Deliberately blocked operations use externally released gates and
 outer test limits; they do not reinterpret a whole-call timing tolerance as a
 response deadline.
 
-The internal JavaScript OSC transport also remains separate from the public
-Gleam API. It conditionally loads native facilities on Node 20.0 or newer;
+The public API decodes the internal JavaScript OSC transport's nullable-string
+result without swallowing cleanup exceptions. It conditionally loads native
+facilities on Node 20.0 or newer;
 processless imports do not load Node modules. On Linux, macOS, and FreeBSD it
 requires an idle, unbuffered stdin, a foreground controlling terminal shared
 with the selected stream, native `ps`/`stty`, and a nonblocking descriptor.
@@ -111,7 +112,7 @@ This opt-in transport requires exclusive idle input. Ordinary non-response
 bytes read at the start are returned to Node's input buffer; bytes following
 a response terminator remain unread. Interleaved typing and late terminal
 replies cannot be guaranteed lossless and must not be presented as such by a
-future public API.
+public API.
 
 `python3 scripts/test-javascript-tty.py` checks independently delayed PTY
 replies, exact terminal and Node state before process exit, failure recovery,

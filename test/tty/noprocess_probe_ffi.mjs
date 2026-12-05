@@ -48,6 +48,22 @@ export function withUnavailableProcess(check) {
   return undefined;
 }
 
+export function withNonTtyProcess(check) {
+  let transportAccessed = false;
+  const runtime = Object.fromEntries(
+    streams.map(name => [name, { isTTY: false }]),
+  );
+  Object.defineProperty(runtime, "versions", {
+    get() {
+      transportAccessed = true;
+      throw new Error("Non-TTY query reached the transport");
+    },
+  });
+  const result = withProcess({ value: runtime }, check);
+  if (transportAccessed) throw new Error("Non-TTY guard did not skip the transport");
+  return result;
+}
+
 export function streamUsesStrictBoolean() {
   return [true, false, undefined, null, 0, 1, "true", {}, []].every(isTTY =>
     withProcess({
