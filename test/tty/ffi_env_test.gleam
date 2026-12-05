@@ -76,7 +76,7 @@ pub fn real_env_scope_restores_presence_and_values_even_on_failure_test() {
     assert env_mutate.assertion_fails(message, fn() {
       use <- env_mutate.with_env
       list.each(names, fn(name) { env_mutate.set_env(name, "changed") })
-      assert False as message
+      assert env_mutate.get_env("NO_COLOR") == Error(Nil) as message
     })
     list.each(names, fn(name) {
       assert env_mutate.get_env(name) == original
