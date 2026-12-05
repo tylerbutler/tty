@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.3.0 - 2026-12-05
+
+### Added
+
+- Add opt-in query_background(stream) using OSC 11, with non-TTY fallback and a 100 ms response-acquisition deadline after the query write. Environment-only detect_background remains unchanged.
+
+### Fixed
+
+- Return unset for malformed or invalid Erlang environment lookups, and safely handle unavailable JavaScript runtime access while requiring true TTY flags.
+- Restore gleam_stdlib 0.40.0 and 0.41.0 compatibility for the public background query API without changing terminal cleanup or fallback behavior.
+- Restore builds with gleam_stdlib 0.40.0 and 0.41.0 and bound OSC 11 parsing to byte-exact ASCII responses, rejecting malformed Unicode consistently on Erlang and JavaScript.
+- Restore independent stdin, stdout, and stderr TTY detection on Erlang/OTP 26 with a capability-checked fallback.
+- Reject malformed COLORFGBG field counts, empty foregrounds, and signed or non-ASCII background indices while preserving valid two- and three-field forms.
+
+### Performance
+
+- Skip stream TTY probing in detect_color_level when non-empty NO_COLOR or any set FORCE_COLOR value determines color support.
+
 ## v1.2.0 - 2026-11-08
 
 ### Added

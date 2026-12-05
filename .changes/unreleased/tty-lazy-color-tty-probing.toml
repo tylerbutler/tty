@@ -1,3 +1,0 @@
-package = "tty"
-kind = "Performance"
-body = "Skip stream TTY probing in detect_color_level when non-empty NO_COLOR or any set FORCE_COLOR value determines color support."
