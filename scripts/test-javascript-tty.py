@@ -28,6 +28,8 @@ import { syncBuiltinESMExports } from "node:module";
 const [url, directory, scenario, stream, initialRaw] = process.argv.slice(1);
 const wait = new Int32Array(new SharedArrayBuffer(4));
 const input = process.stdin;
+// Node lazily creates its own output handle; exclude that from owned-FD leaks.
+const output = process[stream];
 if (initialRaw === "true") input.setRawMode(true);
 if (scenario === "busy") input.on("data", () => {});
 const before = {
