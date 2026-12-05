@@ -3,12 +3,14 @@
     invalid_env_name_returns_error/0,
     invalid_env_value_returns_error/0,
     osc_non_tty_has_no_side_effects/0,
+    osc_stream_fallback/0,
     osc_success_restores_and_stops_at_terminator/0,
     osc_timeout_is_bounded_and_restores/0,
     osc_failures_and_exception_restore/0,
     osc_whole_call_timeout_is_bounded/0,
+    osc_blocked_cleanup_restores_before_return/0,
     osc_real_tty_handles_bare_reply/0,
-    pty_bare_reply_preserves_mode/0
+    pty_bare_reply_preserves_mode/1
 ]).
 
 -define(OSC_11_QUERY, <<27, "]11;?", 7>>).
@@ -33,6 +35,24 @@ osc_non_tty_has_no_side_effects() ->
     Ops = fake_ops([{stdout, false}], []),
     Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
     Result =:= {error, nil} andalso events() =:= [{getopts, standard_io}].
+
+osc_stream_fallback() ->
+    lists:all(fun({Options, ProbeResult, ShouldProbe, ExpectedResult}) ->
+        reset_probe(),
+        Ops = fake_ops(Options, ?OSC_11_RESPONSE),
+        set_probe(isatty_result, ProbeResult),
+        Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
+        Result =:= ExpectedResult andalso
+            lists:member({isatty, stdout}, events()) =:= ShouldProbe
+    end, [
+        {[{terminal, true}], true, true, {ok, ?OSC_11_RESPONSE}},
+        {[{terminal, true}], false, true, {error, nil}},
+        {[{terminal, true}], ebadf, true, {error, nil}},
+        {[{terminal, true}], raise, true, {error, nil}},
+        {[{stdout, false}], true, false, {error, nil}},
+        {[{stdout, invalid}], true, false, {error, nil}},
+        {[{stdout, true}], false, false, {ok, ?OSC_11_RESPONSE}}
+    ]).
 
 osc_success_restores_and_stops_at_terminator() ->
     BelResponse = <<27, "]11;rgb:ff/00/00", 7>>,
@@ -129,29 +149,98 @@ blocked_op_is_bounded({Key, BlockingFun}) ->
     StartedAt = erlang:monotonic_time(millisecond),
     Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
     Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
-    Result =:= {error, nil} andalso Elapsed =< 200.
+    io:format("OSC blocked ~p: result=~p elapsed=~p ms~n", [Key, Result, Elapsed]),
+    Result =:= {error, nil} andalso Elapsed =< 100.
+
+osc_blocked_cleanup_restores_before_return() ->
+    reset_probe(),
+    Ops0 = fake_ops(terminal_options(), ?OSC_11_RESPONSE),
+    Table = probe_table(),
+    OriginalOptions = [{echo, true}, {binary, false}, {encoding, unicode}, {log, none}],
+    Parent = self(),
+    {Server, Monitor} = spawn_monitor(fun() ->
+        blocked_restore_io_server(Table, OriginalOptions, Parent)
+    end),
+    Ops = maps:put(setopts, fun(_Device, Options) ->
+        io:setopts(Server, Options)
+    end, Ops0),
+    try
+        StartedAt = erlang:monotonic_time(millisecond),
+        Result = tty_ffi:query_background_with_ops(stdout, 100, Ops),
+        Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
+        OptionsAtReturn = probe_value(Table, current_options),
+        Pending = probe_value(Table, restore_pending),
+        io:format(
+            "OSC blocked cleanup: result=~p elapsed=~p ms options_at_return=~p "
+            "restore_pending=~p~n",
+            [Result, Elapsed, OptionsAtReturn, Pending]
+        ),
+        Server ! release_restore,
+        receive
+            {restore_finished, Server} -> ok
+        after 1000 ->
+            error(restore_handshake_timeout)
+        end,
+        Result =:= {error, nil} andalso Elapsed =< 100 andalso
+            OptionsAtReturn =:= OriginalOptions
+    after
+        exit(Server, kill),
+        receive
+            {'DOWN', Monitor, process, Server, _} -> ok
+        after 1000 ->
+            error(server_cleanup_timeout)
+        end
+    end.
+
+%% A real I/O request remains owned by its server when the requester dies.
+%% Gate restoration explicitly, rather than relying on a delayed reply.
+blocked_restore_io_server(Table, OriginalOptions, Parent) ->
+    receive
+        {io_request, From, ReplyAs, {setopts, OriginalOptions}} ->
+            true = ets:insert(Table, {restore_pending, true}),
+            receive
+                release_restore -> ok
+            after 1000 ->
+                error(restore_release_timeout)
+            end,
+            true = ets:insert(Table, {current_options, OriginalOptions}),
+            From ! {io_reply, ReplyAs, ok},
+            Parent ! {restore_finished, self()};
+        {io_request, From, ReplyAs, {setopts, Options}} ->
+            true = ets:insert(Table, {current_options, Options}),
+            From ! {io_reply, ReplyAs, ok},
+            blocked_restore_io_server(Table, OriginalOptions, Parent)
+    after 1000 ->
+        error(setopts_handshake_timeout)
+    end.
 
 osc_real_tty_handles_bare_reply() ->
     case {os:type(), os:find_executable("script"), os:find_executable("erl")} of
         {{unix, Platform}, Script, Erl} when is_list(Script), is_list(Erl) ->
             Ebin = filename:dirname(code:which(tty_ffi)),
             ProbeEbin = filename:dirname(code:which(?MODULE)),
-            pty_query_succeeds(noshell, Platform, Script, Erl, Ebin, ProbeEbin) andalso
-                pty_query_succeeds(interactive, Platform, Script, Erl, Ebin, ProbeEbin);
+            Results = [
+                pty_query_succeeds(Mode, Terminator, Platform, Script, Erl, Ebin, ProbeEbin)
+                || Mode <- [noshell, interactive], Terminator <- [bel, st]
+            ],
+            lists:all(fun(Result) -> Result end, Results);
         {{unix, _Platform}, _Script, _Erl} ->
             false;
         _ ->
             true
     end.
 
-pty_query_succeeds(Mode, Platform, Script, Erl, Ebin, ProbeEbin) ->
-    Eval = pty_eval(),
+pty_query_succeeds(Mode, Terminator, Platform, Script, Erl, Ebin, ProbeEbin) ->
+    io:format("PTY case: ~p/~p~n", [Mode, Terminator]),
+    Eval = pty_eval(Terminator),
     ErlArgs =
         case Mode of
             noshell -> ["-noshell", "-pa", Ebin, ProbeEbin, "-eval", Eval];
             interactive -> ["-pa", Ebin, ProbeEbin]
         end,
-    ScriptArgs = script_args(Platform, Erl, ErlArgs),
+    ScriptArgs = script_args(
+        Platform, Erl, ["+S", "2:2", "+SDcpu", "1", "+SDio", "1" | ErlArgs]
+    ),
     Port = open_port(
         {spawn_executable, Script},
         [binary, exit_status, use_stdio, stderr_to_stdout, {args, ScriptArgs}]
@@ -169,15 +258,15 @@ pty_query_succeeds(Mode, Platform, Script, Erl, Ebin, ProbeEbin) ->
                             false
                     end
             end,
-        Started =:= true andalso complete_pty_query(Port)
+        Started =:= true andalso complete_pty_query(Port, Terminator)
     after
         catch erlang:port_close(Port)
     end.
 
-complete_pty_query(Port) ->
+complete_pty_query(Port, Terminator) ->
     case receive_until(Port, ?OSC_11_QUERY, 5000, <<>>) of
         {ok, _Output} ->
-            true = erlang:port_command(Port, ?OSC_11_RESPONSE),
+            true = erlang:port_command(Port, pty_response(Terminator)),
             case receive_until(Port, <<"PTY_RESULT=true">>, 5000, <<>>) of
                 {ok, _ResultOutput} -> wait_for_exit(Port, 5000);
                 error -> false
@@ -186,11 +275,15 @@ complete_pty_query(Port) ->
             false
     end.
 
-pty_eval() ->
-    "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(), "
-    "io:format(\"PTY_RESULT=~p~n\",[Result]), halt().".
+pty_eval(Terminator) ->
+    "Result = tty_ffi_contract_probe:pty_bare_reply_preserves_mode(" ++
+        atom_to_list(Terminator) ++ "), "
+        "io:format(\"PTY_RESULT=~p~n\",[Result]), halt().".
 
-pty_bare_reply_preserves_mode() ->
+pty_response(bel) -> ?OSC_11_RESPONSE;
+pty_response(st) -> <<27, "]11;rgb:ffff/0000/0000", 27, $\\>>.
+
+pty_bare_reply_preserves_mode(Terminator) ->
     TtyName = string:trim(
         os:cmd("ps -o tty= -p " ++ os:getpid() ++ " 2>/dev/null")
     ),
@@ -198,14 +291,23 @@ pty_bare_reply_preserves_mode() ->
         true ->
             Device = filename:join("/dev", TtyName),
             Before = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
+            OptionsBefore = io:getopts(),
             StartedAt = erlang:monotonic_time(millisecond),
             Result = tty_ffi:query_background(stdout, 100),
             Elapsed = erlang:monotonic_time(millisecond) - StartedAt,
             After = os:cmd("stty -g < " ++ Device ++ " 2>/dev/null"),
-            Result =:= {ok, ?OSC_11_RESPONSE} andalso
-                Elapsed =< 200 andalso
+            OptionsAfter = io:getopts(),
+            io:format(
+                "PTY observed result=~p elapsed=~p ms mode_before=~p mode_after=~p "
+                "opts_before=~p opts_after=~p reader=~p~n",
+                [Result, Elapsed, Before, After, OptionsBefore, OptionsAfter,
+                 whereis(user_drv_reader)]
+            ),
+            Result =:= {ok, pty_response(Terminator)} andalso
+                Elapsed =< 100 andalso
                 Before =/= [] andalso
-                After =:= Before;
+                After =:= Before andalso
+                OptionsAfter =:= OptionsBefore;
         false ->
             false
     end.
@@ -255,8 +357,10 @@ receive_until_deadline(Port, Marker, Deadline, Acc) ->
                 {Port, {data, Data}} ->
                     receive_until_deadline(Port, Marker, Deadline, <<Acc/binary, Data/binary>>);
                 {Port, {exit_status, _Status}} ->
+                    io:format("PTY exited before ~p: ~p~n", [Marker, Acc]),
                     error
             after Remaining ->
+                io:format("PTY timed out before ~p: ~p~n", [Marker, Acc]),
                 error
             end
     end.
@@ -289,6 +393,13 @@ fake_ops(Options, Input) ->
         getopts => fun(Device) ->
             record(Table, {getopts, Device}),
             Options
+        end,
+        isatty => fun(Key) ->
+            record(Table, {isatty, Key}),
+            case probe_value(Table, isatty_result) of
+                raise -> error(injected_probe_failure);
+                Value -> Value =:= true
+            end
         end,
         setopts => fun(Device, NewOptions) ->
             record(Table, {setopts, Device, NewOptions}),

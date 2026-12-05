@@ -11,6 +11,10 @@ fn invalid_env_value_returns_error() -> Bool
 fn osc_non_tty_has_no_side_effects() -> Bool
 
 @target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "osc_stream_fallback")
+fn osc_stream_fallback() -> Bool
+
+@target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "osc_success_restores_and_stops_at_terminator")
 fn osc_success_restores_and_stops_at_terminator() -> Bool
 
@@ -25,6 +29,10 @@ fn osc_failures_and_exception_restore() -> Bool
 @target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "osc_whole_call_timeout_is_bounded")
 fn osc_whole_call_timeout_is_bounded() -> Bool
+
+@target(erlang)
+@external(erlang, "tty_ffi_contract_probe", "osc_blocked_cleanup_restores_before_return")
+fn osc_blocked_cleanup_restores_before_return() -> Bool
 
 @target(erlang)
 @external(erlang, "tty_ffi_contract_probe", "osc_real_tty_handles_bare_reply")
@@ -91,6 +99,11 @@ pub fn osc_non_tty_has_no_side_effects_test() {
 }
 
 @target(erlang)
+pub fn osc_stream_fallback_test() {
+  assert osc_stream_fallback()
+}
+
+@target(erlang)
 pub fn osc_success_restores_and_stops_at_terminator_test() {
   assert osc_success_restores_and_stops_at_terminator()
 }
@@ -108,6 +121,11 @@ pub fn osc_failures_and_exception_restore_test() {
 @target(erlang)
 pub fn osc_whole_call_timeout_is_bounded_test() {
   assert osc_whole_call_timeout_is_bounded()
+}
+
+@target(erlang)
+pub fn osc_blocked_cleanup_restores_before_return_test() {
+  assert osc_blocked_cleanup_restores_before_return()
 }
 
 @target(erlang)

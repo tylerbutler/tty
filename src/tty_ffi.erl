@@ -32,18 +32,7 @@ tty_option_enabled(Dev, Key, Probe) ->
     try
         case io:getopts(Dev) of
             Opts when is_list(Opts) ->
-                case proplists:lookup(Key, Opts) of
-                    {Key, Value} ->
-                        Value =:= true;
-                    none ->
-                        case code:ensure_loaded(Probe) of
-                            {module, Probe} ->
-                                erlang:function_exported(Probe, isatty, 1)
-                                    andalso Probe:isatty(Key) =:= true;
-                            _ ->
-                                false
-                        end
-                end;
+                option_enabled(Opts, Key, fun() -> probe_is_tty(Probe, Key) end);
             _ ->
                 false
         end
@@ -93,7 +82,7 @@ query_background_with_ops_1(Stream, _TimeoutMs, WorkDeadline, Deadline, Ops) ->
         {ok, TtyKey, OutputDevice} ->
             case run_op(getopts, [standard_io], WorkDeadline, Ops) of
                 {ok, Options} when is_list(Options) ->
-                    case option_enabled(Options, TtyKey) of
+                    case query_stream_is_tty(Options, TtyKey, WorkDeadline, Ops) of
                         true ->
                             query_with_terminal_options(
                                 OutputDevice,
@@ -229,8 +218,30 @@ stream_target(stdout) -> {ok, stdout, standard_io};
 stream_target(stderr) -> {ok, stderr, standard_error};
 stream_target(_) -> error.
 
-option_enabled(Options, Key) ->
-    proplists:get_value(Key, Options, false) =:= true.
+option_enabled(Options, Key, Probe) ->
+    case proplists:lookup(Key, Options) of
+        {Key, Value} ->
+            Value =:= true;
+        none ->
+            Probe()
+    end.
+
+probe_is_tty(Probe, Key) ->
+    case code:ensure_loaded(Probe) of
+        {module, Probe} ->
+            erlang:function_exported(Probe, isatty, 1)
+                andalso Probe:isatty(Key) =:= true;
+        _ ->
+            false
+    end.
+
+query_stream_is_tty(Options, Key, Deadline, Ops) ->
+    option_enabled(Options, Key, fun() ->
+        case run_op(isatty, [Key], Deadline, Ops) of
+            {ok, true} -> true;
+            _ -> false
+        end
+    end).
 
 restorable_options(Options) ->
     lists:filter(
@@ -314,6 +325,7 @@ now_ms() ->
 default_query_ops() ->
     #{
         getopts => fun io:getopts/1,
+        isatty => fun(Key) -> probe_is_tty(prim_tty, Key) end,
         setopts => fun io:setopts/2,
         get_terminal_mode => fun get_terminal_mode/1,
         set_terminal_raw => fun set_terminal_raw/1,
