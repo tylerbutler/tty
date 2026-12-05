@@ -1,6 +1,17 @@
-// Test-only helper to mutate real process environment variables so that the
-// production `get_env` FFI can be exercised end-to-end through
-// `tty.detect_color_level`.
+// Test-only real-env scopes restore presence and values, including on failure.
+
+@external(erlang, "tty_env_mutate_ffi", "with_env")
+@external(javascript, "./env_mutate_ffi.mjs", "withEnv")
+pub fn with_env(callback: fn() -> a) -> a
+
+@external(erlang, "tty_ffi", "get_env")
+@external(javascript, "./env_mutate_ffi.mjs", "getEnv")
+pub fn get_env(name: String) -> Result(String, Nil)
+
+// Only the deliberately failing assertion is caught; other failures propagate.
+@external(erlang, "tty_env_mutate_ffi", "assertion_fails")
+@external(javascript, "./env_mutate_ffi.mjs", "assertionFails")
+pub fn assertion_fails(message: String, callback: fn() -> Nil) -> Bool
 
 @target(erlang)
 @external(erlang, "tty_env_mutate_ffi", "set_env")
