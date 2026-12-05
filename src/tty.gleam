@@ -1,11 +1,17 @@
-//// TTY and ANSI color-support detection.
+//// TTY, ANSI color-support, and terminal background detection.
 ////
-//// This module answers two questions a CLI program asks at startup:
-//// 1. Is this stream connected to a terminal? (`is_tty`)
-//// 2. What level of ANSI color does it support? (`detect_color_level`)
+//// This module answers three questions a CLI program asks at startup:
+//// 1. Is this `Stream` connected to a terminal? (`is_tty`)
+//// 2. What `ColorLevel` does it support? (`detect_color_level`)
+//// 3. Is the terminal `Background` light or dark? (`detect_background`)
+////
+//// Background detection reads the environment-wide `COLORFGBG` signal,
+//// independently of stream TTY status, and returns `Unknown` without a clear
+//// signal. It does not query the terminal.
 
 import gleam/int
 import gleam/order
+import tty/background_rank
 import tty/resolve_background as background_resolver
 import tty/resolve_color_level as resolver
 
@@ -122,18 +128,14 @@ fn color_level_from_rank(rank: Int) -> Result(ColorLevel, Nil) {
 /// `Background`, returning `Error(Nil)` for any out-of-range value. Used to
 /// convert the internal resolver's rank into a `Background`.
 fn background_from_rank(rank: Int) -> Result(Background, Nil) {
-  case rank {
-    0 -> Ok(Unknown)
-    1 -> Ok(Dark)
-    2 -> Ok(Light)
-    _ -> Error(Nil)
-  }
+  background_rank.decode(rank, unknown: Unknown, dark: Dark, light: Light)
 }
 
 /// Returns `True` if the given stream is connected to a terminal.
 ///
-/// On the Erlang target this uses `io:getopts/1` (requires OTP 26+). If
-/// terminal options cannot be read, this returns `False`.
+/// On the Erlang target (OTP 26+), this uses per-stream `io:getopts/1`
+/// options, with a capability-checked runtime probe for missing options.
+/// If the stream's terminal status cannot be determined, this returns `False`.
 /// On the JavaScript target this uses `process.stdin.isTTY`,
 /// `process.stdout.isTTY`, or `process.stderr.isTTY`, so it requires a
 /// Node-style runtime with those streams.
@@ -155,12 +157,24 @@ pub fn is_tty(stream: Stream) -> Bool {
 /// Detects color support for a stream, honoring `NO_COLOR`, `FORCE_COLOR`,
 /// `CI`, `TERM`, and `COLORTERM` environment variables.
 ///
-/// On the JavaScript target this reads `process.env`, so it requires a
-/// Node-style runtime.
+/// Stream TTY status is only probed when neither a non-empty `NO_COLOR` nor
+/// a set `FORCE_COLOR` determines the result.
+///
+/// Resolution stops at the first matching rule:
+/// 1. Non-empty `NO_COLOR` returns `NoColor`.
+/// 2. Set `FORCE_COLOR` overrides TTY status: `0`/`false` returns `NoColor`,
+///    `2` returns `Ansi256`, `3` returns `TrueColor`, and all other values
+///    (including empty) return `Basic`. Values are case-insensitive.
+/// 3. A non-TTY stream or exact `TERM=dumb` returns `NoColor`.
+/// 4. `COLORTERM=truecolor` or `24bit` (case-insensitive) returns `TrueColor`.
+/// 5. `TERM` containing `256` returns `Ansi256`.
+/// 6. Set `CI` (any value) returns `Basic`; otherwise returns `NoColor`.
+///
+/// `CI` alone never enables color for a non-TTY stream.
 ///
 /// When a JavaScript runtime does not provide `process` or `process.env`,
-/// environment variables are treated as unset and this function falls back to
-/// `NoColor` unless other forced inputs are available.
+/// environment variables are treated as unset and this function returns
+/// `NoColor`, even if the stream reports that it is a TTY.
 ///
 /// ```gleam
 /// case tty.detect_color_level(Stdout) {
@@ -171,7 +185,8 @@ pub fn is_tty(stream: Stream) -> Bool {
 /// }
 /// ```
 pub fn detect_color_level(stream: Stream) -> ColorLevel {
-  let rank = resolver.resolve_color_level(is_tty: is_tty(stream), env: get_env)
+  let rank =
+    resolver.resolve_color_level(is_tty: fn() { is_tty(stream) }, env: get_env)
   // The resolver is statically guaranteed to return a rank in 0..3, so this
   // can only fail if that internal invariant is ever broken. Crashing loudly
   // is preferable to silently degrading color detection to NoColor.
@@ -185,7 +200,9 @@ pub fn detect_color_level(stream: Stream) -> ColorLevel {
 ///
 /// The `stream` argument is accepted for API symmetry with `detect_color_level`
 /// and to leave room for future stream-specific detection; the current
-/// `COLORFGBG` signal is environment-wide and stream-independent.
+/// `COLORFGBG` signal is environment-wide and stream-independent. It does not
+/// probe TTY status or query the terminal, so piped streams can still return
+/// `Light` or `Dark`.
 ///
 /// On the JavaScript target this reads `process.env`, so it requires a
 /// Node-style runtime. When a JavaScript runtime does not provide `process` or

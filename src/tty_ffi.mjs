@@ -1,17 +1,25 @@
 // FFI for the JavaScript target.
 //
-// Each export guards against `process` being undefined (Deno without
-// node-compat, browsers, Workers) so failures degrade to "not a TTY" /
-// "env unset" rather than throwing a ReferenceError into Gleam code.
+// Runtime access can be absent (browsers, Workers) or throw (restricted
+// runtimes). Only that unavailable-runtime boundary degrades to "not a TTY" /
+// "env unset"; result construction remains outside the guarded env access.
 
 import { Error as GleamError, Ok } from "./gleam.mjs";
+
+export function responseLength(response) {
+  return response.length;
+}
 
 function hasProcess() {
   return typeof process !== "undefined" && process !== null;
 }
 
 function streamIsTty(name) {
-  return hasProcess() && Boolean(process[name] && process[name].isTTY);
+  try {
+    return hasProcess() && process[name]?.isTTY === true;
+  } catch {
+    return false;
+  }
 }
 
 const OSC_11_QUERY = "\x1b]11;?\x07";
@@ -142,9 +150,13 @@ export function stderrIsTty() {
 
 // Returns a Gleam Result(String, Nil), matching the Erlang FFI contract.
 export function getEnv(name) {
-  if (!hasProcess() || !process.env) return new GleamError(undefined);
-
-  const value = process.env[name];
+  let value;
+  try {
+    value = hasProcess() ? process.env?.[name] : undefined;
+  } catch {
+    // Permission-denied env access is equivalent to an unavailable env.
+    return new GleamError(undefined);
+  }
   return typeof value === "string"
     ? new Ok(value)
     : new GleamError(undefined);

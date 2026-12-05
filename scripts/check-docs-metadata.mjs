@@ -5,18 +5,21 @@ const interfacePath = new URL(
   import.meta.url,
 );
 const packageInterface = JSON.parse(readFileSync(interfacePath, "utf8"));
-const functions = packageInterface.modules.tty.functions;
-const crossTargetFunctions = [
-  "is_tty",
-  "detect_color_level",
-  "detect_background",
-];
+const functions = packageInterface?.modules?.tty?.functions;
+if (
+  !functions ||
+  typeof functions !== "object" ||
+  Array.isArray(functions) ||
+  Object.keys(functions).length === 0
+) {
+  throw new Error("tty must have a non-empty exported function map");
+}
 
-for (const name of crossTargetFunctions) {
-  const implementations = functions[name]?.implementations;
+for (const [name, metadata] of Object.entries(functions)) {
+  const implementations = metadata?.implementations;
   if (
-    !implementations?.["can-run-on-erlang"] ||
-    !implementations?.["can-run-on-javascript"]
+    implementations?.["can-run-on-erlang"] !== true ||
+    implementations?.["can-run-on-javascript"] !== true
   ) {
     throw new Error(`${name} must be documented as runnable on both targets`);
   }

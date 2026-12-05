@@ -1,6 +1,6 @@
 # tty
 
-TTY and ANSI color-support detection for Gleam. Works on both Erlang and JavaScript targets.
+TTY, ANSI color-support, and terminal background detection for Gleam. Works on both Erlang and JavaScript targets.
 
 [![Hex](https://img.shields.io/hexpm/v/tty)](https://hex.pm/packages/tty)
 [![Docs](https://img.shields.io/badge/docs-hexdocs-blue)](https://hexdocs.pm/tty)
@@ -39,7 +39,8 @@ output while stdout is being piped elsewhere.
 
 ## Color resolution rules
 
-`detect_color_level(stream)` evaluates in order (first match wins):
+`detect_color_level(stream)` probes TTY status only if neither environment
+override determines the result. It evaluates in order (first match wins):
 
 1. `NO_COLOR` set to any non-empty value → `NoColor`
 2. `FORCE_COLOR` set (overrides the TTY check) →
@@ -63,14 +64,22 @@ Notes:
 - `TERM=dumb` is matched exactly (`dumb`).
 - `TERM` containing `256` yields `Ansi256`.
 - `CI` is treated as enabled if the variable is set to any value.
+- `CI` alone does not enable color on non-TTY streams; rule 3 wins first.
 
 ## Background detection
 
 `detect_background(stream)` reports whether the terminal has a `Light` or `Dark`
 background, or `Unknown` when it cannot tell. It reads the `COLORFGBG`
 environment variable (set by terminals such as rxvt and konsole) and inspects
-the background palette index. `COLORFGBG` is `fg;bg` or, in rxvt's extended
-form, `fg;xpm;bg` — the background is always the last `;`-separated field:
+the background palette index. The signal is environment-wide: `stream` is
+accepted for API symmetry but does not affect the result, and detection does
+not gate on `is_tty(stream)`. Piped output can therefore still return `Light`
+or `Dark` when `COLORFGBG` provides a valid signal.
+
+`COLORFGBG` is `fg;bg` or, in rxvt's extended form, `fg;xpm;bg`.
+Exactly two or three fields and a nonempty foreground are
+required. The last field must be an unsigned ASCII decimal index, after
+trimming surrounding background whitespace:
 
 - `0`–`6` or `8` → `Dark`
 - `7` or `9`–`15` → `Light`
@@ -111,6 +120,11 @@ numeric rank; the integer mapping is an internal implementation detail.
 
 `Background` is likewise closed for 1.x (`Light`, `Dark`, `Unknown`).
 
+Version 1.2.0 includes an internal OSC 11 response parser, not a public
+`query_background` function or terminal-query transport.
+`detect_background` remains environment-only; terminal querying is not yet
+part of the public API.
+
 You can also gate behavior on the detected level without matching every
 variant:
 
@@ -142,13 +156,25 @@ Supported runtimes:
 - **Erlang target:** OTP ≥ 26
 - **JavaScript target:** Node ≥ 20 (or compatible runtime with `process.*`)
 
-In JavaScript runtimes without `process`/`process.env` (for example, browser
-or Worker contexts), this library degrades safely:
+On Erlang, OTP 27+ supplies per-stream TTY options. OTP 26 uses a
+capability-checked `prim_tty:isatty/1` fallback for missing options, probing
+each stream independently. Failed or unavailable probes return `False`.
+
+In JavaScript runtimes without `process` (for example, browser or Worker
+contexts), this library degrades safely:
 
 - `is_tty(_)` returns `False`
 - env vars are treated as unset
 - `detect_color_level(_)` resolves to `NoColor`
 - `detect_background(_)` resolves to `Unknown`
+
+If `process` provides streams but no `process.env`, environment variables
+are still treated as unset, but stream status is independent. For example,
+with `process = { stdout: { isTTY: true } }`:
+
+- `is_tty(Stdout)` returns `True`
+- `detect_color_level(Stdout)` returns `NoColor`
+- `detect_background(Stdout)` returns `Unknown`
 
 ## Requirements
 
@@ -162,8 +188,9 @@ or Worker contexts), this library degrades safely:
 - **Getting `NoColor` unexpectedly:** check `NO_COLOR`, whether the stream is
   a TTY, and whether `TERM` is set to `dumb`.
 - **Need color in CI/non-TTY contexts:** set `FORCE_COLOR=1`, `2`, or `3`.
-- **Expected CI color but got none:** ensure `CI` is actually set in your
-  environment.
+- **Expected CI color but got none:** `CI` only supplies basic color after
+  the TTY check and higher-priority rules. For piped or redirected CI output,
+  set `FORCE_COLOR=1`, `2`, or `3`; non-empty `NO_COLOR` still takes precedence.
 
 For contributor setup, testing, and release workflow details, see [DEV.md](DEV.md).
 
