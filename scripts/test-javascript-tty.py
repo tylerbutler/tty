@@ -113,11 +113,12 @@ if (scenario === "permanent-restore") {
   if (!error?.includes("cleanup failed") ||
       ffi.queryOsc11(stream, 100) !== undefined) throw Error("Cleanup was hidden");
 }
-fs.writeFileSync(directory + "/result", JSON.stringify({
+fs.writeFileSync(directory + "/result.tmp", JSON.stringify({
   result: result ?? null, error: error ?? null, elapsed, before, after,
   node: process.versions.node,
   unread: scenario === "ordinary-input" ? input.read()?.toString() : undefined,
 }));
+fs.renameSync(directory + "/result.tmp", directory + "/result");
 // Keep the process alive so Node exit-mode reset cannot mask failed cleanup.
 while (!fs.existsSync(directory + "/exit")) Atomics.wait(wait, 0, 0, 2);
 // Release only the fixture's active-reader setup, after all state observations.
@@ -126,13 +127,35 @@ if (scenario === "busy") input.removeAllListeners("data");
 """
 
 IMPORT_PROBE = r"""
-const runtime = process;
-delete globalThis.process;
-const ffi = await import(processUrl);
+import vm from "node:vm";
+import fs from "node:fs";
+const context = vm.createContext({});
+let dynamicImports = 0;
+async function load(url) {
+  if (!url.startsWith("file:")) throw Error("Native dependency in processless graph");
+  const module = new vm.SourceTextModule(fs.readFileSync(new URL(url), "utf8"), {
+    context,
+    identifier: url,
+    initializeImportMeta: meta => { meta.url = url; },
+    importModuleDynamically() {
+      dynamicImports++;
+      throw Error("Native import attempted without process");
+    },
+  });
+  await module.link(specifier => load(new URL(specifier, url).href));
+  return module;
+}
+const module = await load(processUrl);
+await module.evaluate();
+const ffi = module.namespace;
 if ([ffi.stdinIsTty(), ffi.stdoutIsTty(), ffi.stderrIsTty()].some(Boolean) ||
-    ffi.queryOsc11("stdout", 100) !== undefined) throw Error("Unsafe processless import");
-globalThis.process = runtime;
-console.log("Processless import: Node " + runtime.versions.node);
+    ffi.queryOsc11("stdout", 100) !== undefined || dynamicImports !== 0) {
+  throw Error("Unsafe processless import");
+}
+Object.defineProperty(context, "process", { get() { throw Error("Denied runtime"); } });
+if (ffi.stdinIsTty() || ffi.stdoutIsTty() || ffi.stderrIsTty() ||
+    ffi.queryOsc11("stdout", 100) !== undefined) throw Error("Unsafe runtime getter");
+console.log("Processless isolated module graph: Node " + process.versions.node);
 """
 
 
@@ -194,6 +217,7 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
                             "st": RESPONSE + b"\x1b\\",
                             "malformed": b"\x1b]11;bogus\x07",
                             "ordinary-input": b"x",
+                            "trailing-input": RESPONSE + b"\x07tail\n",
                         }.get(scenario, RESPONSE + b"\x07")
                         os.write(master, payload)
                     sent = True
@@ -211,7 +235,7 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
             time.sleep(0.02)
             assert after == termios.tcgetattr(slave), "Late terminal mutation after return"
             assert report["before"] == report["after"], f"Leaked Node state: {scenario}: {report}"
-            success = scenario in ["bel", "st", "blocked-cleanup"]
+            success = scenario in ["bel", "st", "blocked-cleanup", "trailing-input"]
             expected = (RESPONSE + (b"\x1b\\" if scenario == "st" else b"\x07")).decode()
             if success:
                 assert written_at is not None and sent, "Response did not follow a real query write"
@@ -226,6 +250,9 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
                 assert report["error"] is None, report
             if scenario == "ordinary-input":
                 assert report["unread"] == "x", report
+            if scenario == "trailing-input":
+                assert select.select([slave], [], [], 0.1)[0], "Trailing input lost"
+                assert os.read(slave, 4096) == b"tail\n", "Consumed bytes after terminator"
             if scenario == "blocked-cleanup":
                 assert report["elapsed"] >= 200, report
             print(
@@ -246,7 +273,7 @@ def run_case(directory, scenario, stream, initial_raw, deadline):
 def main():
     deadline = time.monotonic() + 100
     subprocess.run(
-        ["node", "--input-type=module", "--eval",
+        ["node", "--experimental-vm-modules", "--input-type=module", "--eval",
          "const processUrl = " + json.dumps(FFI.as_uri() + "?processless") + ";" + IMPORT_PROBE],
         check=True, timeout=10, cwd=ROOT,
     )
@@ -257,7 +284,7 @@ def main():
                     run_case(directory, scenario, stream, initial_raw, deadline)
         for initial_raw in [False, True]:
             for scenario in [
-                "malformed", "timeout", "ordinary-input", "invalid", "busy",
+                "malformed", "timeout", "ordinary-input", "trailing-input", "invalid", "busy",
                 "setup-failure", "write-failure", "read-failure", "child-kill",
                 "blocked-cleanup", "permanent-restore", "different-tty",
             ]:
